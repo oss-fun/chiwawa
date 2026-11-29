@@ -5,7 +5,7 @@ edition = "2021"
 description = "Self-hosted WebAssembly runtime for checkpoint/restore and instrumentation"
 readme = "README.md"
 repository = "https://github.com/oss-fun/chiwawa"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 keywords = ["webassembly", "wasm", "runtime", "checkpoint", "migration"]
 categories = ["wasm", "virtualization"]
 
