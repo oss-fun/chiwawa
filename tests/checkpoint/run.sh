@@ -46,6 +46,7 @@ trap 'rm -rf "$WORK"' EXIT
 wat2wasm "$DIR/count_up.wat" -o "$WORK/count_up.wasm" || exit 1
 wat2wasm "$DIR/wait_input.wat" -o "$WORK/wait_input.wasm" || exit 1
 wat2wasm "$DIR/file_count.wat" -o "$WORK/file_count.wasm" || exit 1
+wat2wasm --enable-threads "$DIR/grow_shared.wat" -o "$WORK/grow_shared.wasm" || exit 1
 
 # The trigger file and checkpoint.bin are created in the current directory, which `--dir .` makes visible to chiwawa.
 cd "$WORK" || exit 1
@@ -133,6 +134,23 @@ seq 1 "$COUNT" | diff - count.txt >diff.txt || {
 }
 
 echo "ok   file_count: $before lines in count.txt, then the checkpoint, then $((COUNT - before)) more"
+
+rm -f checkpoint.bin before.txt after.txt
+run grow_shared.wasm --cr >before.txt 2>&1 </dev/null &
+sleep "$TRIGGER_AFTER"
+touch checkpoint.trigger
+wait $! || fail "checkpointed run of grow_shared exited with $?"
+
+grep -q '^Execution stopped for checkpoint\.$' before.txt \
+    || fail "grow_shared did not stop for the checkpoint"
+[ -f checkpoint.bin ] || fail "checkpoint.bin was not written for grow_shared"
+
+# `grow_shared.wat` traps in its hook if the restored shared memory cannot grow to its declared maximum.
+run grow_shared.wasm --restore checkpoint.bin --hook after-restore >after.txt 2>&1 </dev/null \
+    || fail "the restored grow_shared exited with $?"
+grep -qx grown after.txt || fail "the restored grow_shared did not print grown"
+
+echo "ok   grow_shared: the checkpoint, then the hook grew the restored shared memory"
 
 [ "$SKIP_INPUT_WAIT" = 1 ] && exit 0
 
