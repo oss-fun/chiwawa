@@ -8,6 +8,8 @@ This directory contains test cases based on:
 `checkpoint/` tests checkpoint/restore end to end: `run.sh` runs chiwawa on `count_up.wat` under a host runtime, checkpoints it partway, restores it, and checks that the printed numbers stay consecutive.
 It also checkpoints `file_count.wat`, which counts into a file it opened.
 The restored process must continue that file at the right offset.
+It also checkpoints `grow_shared.wat`, which has a shared memory.
+The restored process must grow that memory to its declared maximum.
 It also checkpoints `wait_input.wat` during a read from stdin.
 The restored process must receive the input.
 
