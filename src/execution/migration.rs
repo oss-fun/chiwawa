@@ -55,9 +55,16 @@ pub const CHECKPOINT_FILE: &str = "./checkpoint.bin";
 /// Input waiters are registered only while a monitor thread exists.
 static TRACK_INPUT_WAITS: AtomicBool = AtomicBool::new(false);
 
+#[cfg(all(feature = "threads", target_env = "p2"))]
+compile_error!(
+    "the `threads` feature does not work on wasm32-wasip2, because a component cannot have threads. \
+     Build for wasm32-wasip1-threads with `cargo build-tco-threads` or `cargo build-legacy-threads`."
+);
+
 #[cfg(all(
     feature = "threads",
     target_arch = "wasm32",
+    not(target_env = "p2"),
     not(target_feature = "atomics")
 ))]
 compile_error!(

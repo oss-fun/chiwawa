@@ -6,6 +6,15 @@
 #[cfg(all(feature = "socket-wamr", feature = "socket-wasmedge", not(docsrs)))]
 compile_error!("socket-wamr and socket-wasmedge select different hosts; enable one");
 
+#[cfg(all(
+    any(feature = "socket-wamr", feature = "socket-wasmedge"),
+    target_env = "p2"
+))]
+compile_error!(
+    "socket-wamr and socket-wasmedge do not work on wasm32-wasip2, because the Preview 1 adapter does not have these socket extensions. \
+     Build for wasm32-wasip1."
+);
+
 pub mod wamr;
 pub mod wasmedge;
 

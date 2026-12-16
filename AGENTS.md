@@ -33,6 +33,9 @@ CI (`.github/workflows/test.yaml`) runs:
 cargo build-tco
 ./tests/proposals/fetch.sh
 cargo test-wasmtime-tco                 # one test: cargo test-wasmtime-tco <test-name>
+cargo build-tco-p2
+cargo test-wasmtime-tco-p2
+cargo test-wasmtime-legacy-p2
 ./tests/component-cli/run.sh            # run a component from the CLI, compare the printed results
 ./tests/wasi-threads/fetch.sh
 cargo build-tco-threads && ./tests/wasi-threads/run.sh
@@ -40,7 +43,8 @@ cargo build-tco-threads && ./tests/wasi-threads/run.sh
 cargo fmt --all --check
 ```
 
-CI covers only the tco + threads + wasmtime combination.
+On wasm32-wasip1, CI covers only the tco + threads + wasmtime combination.
+On wasm32-wasip2, CI covers tco and legacy on wasmtime.
 Run the following yourself when a change can affect them, because CI will not catch a break there:
 
 ```bash
