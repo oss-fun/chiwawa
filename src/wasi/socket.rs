@@ -18,6 +18,16 @@ compile_error!(
 pub mod wamr;
 pub mod wasmedge;
 
+cfg_if::cfg_if! {
+    if #[cfg(target_env = "p2")] {
+        mod p2_host;
+        pub(crate) use p2_host::{sock_accept, sock_recv, sock_send, sock_shutdown};
+    } else {
+        mod p1_host;
+        pub(crate) use p1_host::{sock_accept, sock_recv, sock_send, sock_shutdown};
+    }
+}
+
 use crate::execution::mem::MemAddr;
 use crate::execution::value::Val;
 use crate::structure::module::SocketExt;

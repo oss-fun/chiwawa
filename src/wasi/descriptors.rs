@@ -7,8 +7,8 @@
 use crate::execution::mem::MemAddr;
 use crate::execution::value::{Num, Val};
 use crate::structure::module::{SocketExt, WasiFuncType};
+use crate::wasi::host;
 use crate::wasi::passthrough::WasiIovec;
-use crate::wasi::preview1;
 use crate::wasi::socket::{
     read_array, read_bytes, write_bytes, AddressFamily, Backend, Host, OptValue, Resolved, SockOpt,
     SocketType,
@@ -126,7 +126,7 @@ fn check(errno: u16) -> WasiResult<()> {
 
 fn host_fd_is_open(fd: i32) -> bool {
     let mut stat = [0u8; 24];
-    unsafe { preview1::fd_fdstat_get(fd as u32, stat.as_mut_ptr()) == 0 }
+    unsafe { host::fd_fdstat_get(fd as u32, stat.as_mut_ptr()) == 0 }
 }
 
 impl State {
@@ -386,7 +386,7 @@ fn poll_oneoff(
     let mut events = vec![0u8; count * EVENT_SIZE];
     let mut nevents = 0u32;
     let errno = unsafe {
-        preview1::poll_oneoff(
+        host::poll_oneoff(
             subscriptions.as_ptr(),
             events.as_mut_ptr(),
             nsubscriptions,
@@ -547,7 +547,7 @@ pub fn snapshot() -> Vec<Descriptor> {
             saved.fd = state.to_guest(descriptor.fd);
             if let Kind::File(file) = &mut saved.kind {
                 let mut offset = 0;
-                if unsafe { preview1::fd_tell(descriptor.fd as u32, &mut offset) } == 0 {
+                if unsafe { host::fd_tell(descriptor.fd as u32, &mut offset) } == 0 {
                     file.offset = offset;
                 }
                 file.dirfd = state.to_guest(file.dirfd as i32) as u32;
@@ -601,7 +601,7 @@ fn reopen_file(state: &State, file: &File) -> WasiResult<(i32, Kind)> {
     let dirfd = state.to_host(file.dirfd as i32)? as u32;
     let mut opened = 0;
     check(unsafe {
-        preview1::path_open(
+        host::path_open(
             dirfd,
             file.dirflags,
             file.path.as_ptr(),
@@ -615,10 +615,9 @@ fn reopen_file(state: &State, file: &File) -> WasiResult<(i32, Kind)> {
     })?;
     if file.offset != 0 {
         let mut offset = 0;
-        let errno =
-            unsafe { preview1::fd_seek(opened, file.offset as i64, WHENCE_SET, &mut offset) };
+        let errno = unsafe { host::fd_seek(opened, file.offset as i64, WHENCE_SET, &mut offset) };
         if errno != 0 {
-            unsafe { preview1::fd_close(opened) };
+            unsafe { host::fd_close(opened) };
             return Err(WasiError::from_errno(errno));
         }
     }
@@ -633,7 +632,7 @@ fn reopen_socket(socket: &Socket) -> WasiResult<i32> {
     let fd = Host::open(socket.family, socket.ty)?;
     let shaped = shape_socket(fd, socket);
     if shaped.is_err() {
-        unsafe { preview1::fd_close(fd as u32) };
+        unsafe { host::fd_close(fd as u32) };
     }
     shaped.map(|()| fd)
 }
@@ -644,7 +643,7 @@ fn shape_socket(fd: i32, socket: &Socket) -> WasiResult<()> {
         Host::set_opt(fd, *opt, *value)?;
     }
     if let Some(flags) = socket.fdflags {
-        check(unsafe { preview1::fd_fdstat_set_flags(fd as u32, flags as u32) })?;
+        check(unsafe { host::fd_fdstat_set_flags(fd as u32, flags as u32) })?;
     }
     if let Some(addr) = &socket.bound {
         Host::bind(fd, addr)?;

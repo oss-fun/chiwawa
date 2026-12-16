@@ -9,7 +9,7 @@
 //! Chiwawa WASI (passthrough.rs)
 //!       |
 //!       v
-//! Host runtime (the imports in preview1.rs)
+//! Host runtime (the imports in host.rs)
 //!       |
 //!       v
 //! Host OS (actual write)
@@ -18,16 +18,16 @@
 //! ## Module Organization
 //!
 //! - [`passthrough`]: the WASI functions, which forward to the host
-//! - `preview1`: the functions Chiwawa imports from the host
-//! - [`socket`]: the socket extensions of WAMR and WasmEdge
+//! - `host`: the functions Chiwawa imports from the host
+//! - [`socket`]: the `sock_*` functions, and the socket extensions of WAMR and WasmEdge
 //! - [`threads`]: wasi-threads `thread-spawn`, which Chiwawa handles itself
 //! - [`types`]: WASI type definitions
 //! - [`error`]: WASI error codes and handling
 
 pub mod descriptors;
 pub mod error;
+mod host;
 pub mod passthrough;
-mod preview1;
 pub mod socket;
 #[cfg(feature = "threads")]
 pub mod threads;

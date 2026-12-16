@@ -1,4 +1,4 @@
-//! The WASI Preview 1 functions, which forward to the host functions in `preview1`.
+//! The WASI Preview 1 functions, which forward to the functions in `host`.
 //!
 //! Each public method on [`PassthroughWasiImpl`] corresponds to a WASI function
 //! and translates between guest memory addresses and host pointers.
@@ -80,7 +80,7 @@ impl PassthroughWasiImpl {
     pub fn check_file_exists(&self, path: &str) -> bool {
         let mut stat = [0u8; 64];
         let errno = unsafe {
-            preview1::path_filestat_get(3, 0, path.as_ptr(), path.len() as u32, stat.as_mut_ptr())
+            host::path_filestat_get(3, 0, path.as_ptr(), path.len() as u32, stat.as_mut_ptr())
         };
         errno == 0
     }
@@ -95,8 +95,7 @@ impl PassthroughWasiImpl {
     ) -> WasiResult<i32> {
         let iovecs = collect_iovecs(memory.get_memory_direct_access(), iovs_ptr, iovs_len)?;
         let mut nwritten: u32 = 0;
-        let errno =
-            unsafe { preview1::fd_write(fd as u32, iovecs.as_ptr(), iovs_len, &mut nwritten) };
+        let errno = unsafe { host::fd_write(fd as u32, iovecs.as_ptr(), iovs_len, &mut nwritten) };
         if errno == 0 {
             store_u32(memory, nwritten_ptr, nwritten);
         }
@@ -113,7 +112,7 @@ impl PassthroughWasiImpl {
     ) -> WasiResult<i32> {
         let iovecs = collect_iovecs(memory.get_memory_direct_access(), iovs_ptr, iovs_len)?;
         let mut nread: u32 = 0;
-        let errno = unsafe { preview1::fd_read(fd as u32, iovecs.as_ptr(), iovs_len, &mut nread) };
+        let errno = unsafe { host::fd_read(fd as u32, iovecs.as_ptr(), iovs_len, &mut nread) };
         if errno == 0 {
             store_u32(memory, nread_ptr, nread);
         }
@@ -122,19 +121,19 @@ impl PassthroughWasiImpl {
 
     /// Never returns.
     pub fn proc_exit(&self, exit_code: ExitCode) -> WasiResult<i32> {
-        unsafe { preview1::proc_exit(exit_code as u32) }
+        unsafe { host::proc_exit(exit_code as u32) }
     }
 
     pub fn random_get(&self, memory: &MemAddr, buf_ptr: Ptr, buf_len: Size) -> WasiResult<i32> {
         if buf_len == 0 {
             return Ok(0);
         }
-        let errno = unsafe { preview1::random_get(host_ptr(memory, buf_ptr), buf_len) };
+        let errno = unsafe { host::random_get(host_ptr(memory, buf_ptr), buf_len) };
         Ok(errno as i32)
     }
 
     pub fn fd_close(&self, fd: Fd) -> WasiResult<i32> {
-        Ok(unsafe { preview1::fd_close(fd as u32) } as i32)
+        Ok(unsafe { host::fd_close(fd as u32) } as i32)
     }
 
     pub fn environ_get(
@@ -145,8 +144,7 @@ impl PassthroughWasiImpl {
     ) -> WasiResult<i32> {
         let mut environ_count: u32 = 0;
         let mut environ_buf_size: u32 = 0;
-        let errno =
-            unsafe { preview1::environ_sizes_get(&mut environ_count, &mut environ_buf_size) };
+        let errno = unsafe { host::environ_sizes_get(&mut environ_count, &mut environ_buf_size) };
         if errno != 0 {
             return Ok(errno as i32);
         }
@@ -154,7 +152,7 @@ impl PassthroughWasiImpl {
         let mut environ_buf = vec![0u8; environ_buf_size as usize];
         let mut environ_ptrs = vec![std::ptr::null_mut::<u8>(); environ_count as usize];
         let errno =
-            unsafe { preview1::environ_get(environ_ptrs.as_mut_ptr(), environ_buf.as_mut_ptr()) };
+            unsafe { host::environ_get(environ_ptrs.as_mut_ptr(), environ_buf.as_mut_ptr()) };
         if errno != 0 {
             return Ok(errno as i32);
         }
@@ -186,8 +184,7 @@ impl PassthroughWasiImpl {
     ) -> WasiResult<i32> {
         let mut environ_count: u32 = 0;
         let mut environ_buf_size: u32 = 0;
-        let errno =
-            unsafe { preview1::environ_sizes_get(&mut environ_count, &mut environ_buf_size) };
+        let errno = unsafe { host::environ_sizes_get(&mut environ_count, &mut environ_buf_size) };
         if errno != 0 {
             return Ok(errno as i32);
         }
@@ -238,8 +235,7 @@ impl PassthroughWasiImpl {
         time_ptr: Ptr,
     ) -> WasiResult<i32> {
         let mut time: u64 = 0;
-        let errno =
-            unsafe { preview1::clock_time_get(clock_id as u32, precision as u64, &mut time) };
+        let errno = unsafe { host::clock_time_get(clock_id as u32, precision as u64, &mut time) };
         if errno == 0 {
             store_u64(memory, time_ptr, time);
         }
@@ -253,7 +249,7 @@ impl PassthroughWasiImpl {
         resolution_ptr: Ptr,
     ) -> WasiResult<i32> {
         let mut resolution: u64 = 0;
-        let errno = unsafe { preview1::clock_res_get(clock_id as u32, &mut resolution) };
+        let errno = unsafe { host::clock_res_get(clock_id as u32, &mut resolution) };
         if errno == 0 {
             store_u64(memory, resolution_ptr, resolution);
         }
@@ -261,7 +257,7 @@ impl PassthroughWasiImpl {
     }
 
     pub fn fd_prestat_get(&self, memory: &MemAddr, fd: Fd, prestat_ptr: Ptr) -> WasiResult<i32> {
-        let errno = unsafe { preview1::fd_prestat_get(fd as u32, host_ptr(memory, prestat_ptr)) };
+        let errno = unsafe { host::fd_prestat_get(fd as u32, host_ptr(memory, prestat_ptr)) };
         Ok(errno as i32)
     }
 
@@ -272,18 +268,17 @@ impl PassthroughWasiImpl {
         path_ptr: Ptr,
         path_len: Size,
     ) -> WasiResult<i32> {
-        let errno = unsafe {
-            preview1::fd_prestat_dir_name(fd as u32, host_ptr(memory, path_ptr), path_len)
-        };
+        let errno =
+            unsafe { host::fd_prestat_dir_name(fd as u32, host_ptr(memory, path_ptr), path_len) };
         Ok(errno as i32)
     }
 
     pub fn sched_yield(&self) -> WasiResult<i32> {
-        Ok(unsafe { preview1::sched_yield() } as i32)
+        Ok(unsafe { host::sched_yield() } as i32)
     }
 
     pub fn fd_fdstat_get(&self, memory: &MemAddr, fd: Fd, stat_ptr: Ptr) -> WasiResult<i32> {
-        let errno = unsafe { preview1::fd_fdstat_get(fd as u32, host_ptr(memory, stat_ptr)) };
+        let errno = unsafe { host::fd_fdstat_get(fd as u32, host_ptr(memory, stat_ptr)) };
         Ok(errno as i32)
     }
 
@@ -301,7 +296,7 @@ impl PassthroughWasiImpl {
         opened_fd_ptr: Ptr,
     ) -> WasiResult<i32> {
         let errno = unsafe {
-            preview1::path_open(
+            host::path_open(
                 fd as u32,
                 dirflags,
                 host_ptr(memory, path_ptr),
@@ -324,23 +319,22 @@ impl PassthroughWasiImpl {
         whence: u32,
         newoffset_ptr: Ptr,
     ) -> WasiResult<i32> {
-        let errno = unsafe {
-            preview1::fd_seek(fd as u32, offset, whence, host_ptr(memory, newoffset_ptr))
-        };
+        let errno =
+            unsafe { host::fd_seek(fd as u32, offset, whence, host_ptr(memory, newoffset_ptr)) };
         Ok(errno as i32)
     }
 
     pub fn fd_tell(&self, memory: &MemAddr, fd: Fd, offset_ptr: Ptr) -> WasiResult<i32> {
-        let errno = unsafe { preview1::fd_tell(fd as u32, host_ptr(memory, offset_ptr)) };
+        let errno = unsafe { host::fd_tell(fd as u32, host_ptr(memory, offset_ptr)) };
         Ok(errno as i32)
     }
 
     pub fn fd_sync(&self, fd: Fd) -> WasiResult<i32> {
-        Ok(unsafe { preview1::fd_sync(fd as u32) } as i32)
+        Ok(unsafe { host::fd_sync(fd as u32) } as i32)
     }
 
     pub fn fd_filestat_get(&self, memory: &MemAddr, fd: Fd, filestat_ptr: Ptr) -> WasiResult<i32> {
-        let errno = unsafe { preview1::fd_filestat_get(fd as u32, host_ptr(memory, filestat_ptr)) };
+        let errno = unsafe { host::fd_filestat_get(fd as u32, host_ptr(memory, filestat_ptr)) };
         Ok(errno as i32)
     }
 
@@ -354,7 +348,7 @@ impl PassthroughWasiImpl {
         buf_used_ptr: Ptr,
     ) -> WasiResult<i32> {
         let errno = unsafe {
-            preview1::fd_readdir(
+            host::fd_readdir(
                 fd as u32,
                 host_ptr(memory, buf_ptr),
                 buf_len,
@@ -377,7 +371,7 @@ impl PassthroughWasiImpl {
         let iovecs = collect_iovecs(memory.get_memory_direct_access(), iovs_ptr, iovs_len)?;
         let mut nread: u32 = 0;
         let errno =
-            unsafe { preview1::fd_pread(fd as u32, iovecs.as_ptr(), iovs_len, offset, &mut nread) };
+            unsafe { host::fd_pread(fd as u32, iovecs.as_ptr(), iovs_len, offset, &mut nread) };
         if errno == 0 {
             store_u32(memory, nread_ptr, nread);
         }
@@ -385,15 +379,15 @@ impl PassthroughWasiImpl {
     }
 
     pub fn fd_datasync(&self, fd: Fd) -> WasiResult<i32> {
-        Ok(unsafe { preview1::fd_datasync(fd as u32) } as i32)
+        Ok(unsafe { host::fd_datasync(fd as u32) } as i32)
     }
 
     pub fn fd_fdstat_set_flags(&self, fd: Fd, flags: u32) -> WasiResult<i32> {
-        Ok(unsafe { preview1::fd_fdstat_set_flags(fd as u32, flags) } as i32)
+        Ok(unsafe { host::fd_fdstat_set_flags(fd as u32, flags) } as i32)
     }
 
     pub fn fd_filestat_set_size(&self, fd: Fd, size: u64) -> WasiResult<i32> {
-        Ok(unsafe { preview1::fd_filestat_set_size(fd as u32, size) } as i32)
+        Ok(unsafe { host::fd_filestat_set_size(fd as u32, size) } as i32)
     }
 
     pub fn fd_pwrite(
@@ -407,9 +401,8 @@ impl PassthroughWasiImpl {
     ) -> WasiResult<i32> {
         let iovecs = collect_iovecs(memory.get_memory_direct_access(), iovs_ptr, iovs_len)?;
         let mut nwritten: u32 = 0;
-        let errno = unsafe {
-            preview1::fd_pwrite(fd as u32, iovecs.as_ptr(), iovs_len, offset, &mut nwritten)
-        };
+        let errno =
+            unsafe { host::fd_pwrite(fd as u32, iovecs.as_ptr(), iovs_len, offset, &mut nwritten) };
         if errno == 0 {
             store_u32(memory, nwritten_ptr, nwritten);
         }
@@ -423,9 +416,10 @@ impl PassthroughWasiImpl {
         path_ptr: Ptr,
         path_len: Size,
     ) -> WasiResult<i32> {
-        Ok(unsafe {
-            preview1::path_create_directory(fd as u32, host_ptr(memory, path_ptr), path_len)
-        } as i32)
+        Ok(
+            unsafe { host::path_create_directory(fd as u32, host_ptr(memory, path_ptr), path_len) }
+                as i32,
+        )
     }
 
     pub fn path_filestat_get(
@@ -438,7 +432,7 @@ impl PassthroughWasiImpl {
         filestat_ptr: Ptr,
     ) -> WasiResult<i32> {
         let errno = unsafe {
-            preview1::path_filestat_get(
+            host::path_filestat_get(
                 fd as u32,
                 flags,
                 host_ptr(memory, path_ptr),
@@ -461,7 +455,7 @@ impl PassthroughWasiImpl {
         fst_flags: u32,
     ) -> WasiResult<i32> {
         let errno = unsafe {
-            preview1::path_filestat_set_times(
+            host::path_filestat_set_times(
                 fd as u32,
                 flags,
                 host_ptr(memory, path_ptr),
@@ -485,7 +479,7 @@ impl PassthroughWasiImpl {
         buf_used_ptr: Ptr,
     ) -> WasiResult<i32> {
         let errno = unsafe {
-            preview1::path_readlink(
+            host::path_readlink(
                 fd as u32,
                 host_ptr(memory, path_ptr),
                 path_len,
@@ -504,9 +498,10 @@ impl PassthroughWasiImpl {
         path_ptr: Ptr,
         path_len: Size,
     ) -> WasiResult<i32> {
-        Ok(unsafe {
-            preview1::path_remove_directory(fd as u32, host_ptr(memory, path_ptr), path_len)
-        } as i32)
+        Ok(
+            unsafe { host::path_remove_directory(fd as u32, host_ptr(memory, path_ptr), path_len) }
+                as i32,
+        )
     }
 
     pub fn path_unlink_file(
@@ -517,7 +512,7 @@ impl PassthroughWasiImpl {
         path_len: Size,
     ) -> WasiResult<i32> {
         Ok(
-            unsafe { preview1::path_unlink_file(fd as u32, host_ptr(memory, path_ptr), path_len) }
+            unsafe { host::path_unlink_file(fd as u32, host_ptr(memory, path_ptr), path_len) }
                 as i32,
         )
     }
@@ -531,7 +526,7 @@ impl PassthroughWasiImpl {
         nevents_ptr: Ptr,
     ) -> WasiResult<i32> {
         let errno = unsafe {
-            preview1::poll_oneoff(
+            host::poll_oneoff(
                 host_ptr(memory, in_ptr),
                 host_ptr(memory, out_ptr),
                 nsubscriptions,
@@ -542,15 +537,15 @@ impl PassthroughWasiImpl {
     }
 
     pub fn proc_raise(&self, signal: u32) -> WasiResult<i32> {
-        Ok(unsafe { preview1::proc_raise(signal) } as i32)
+        Ok(unsafe { host::proc_raise(signal) } as i32)
     }
 
     pub fn fd_advise(&self, fd: u32, offset: u64, len: u64, advice: u32) -> WasiResult<i32> {
-        Ok(unsafe { preview1::fd_advise(fd, offset, len, advice as u8) } as i32)
+        Ok(unsafe { host::fd_advise(fd, offset, len, advice as u8) } as i32)
     }
 
     pub fn fd_allocate(&self, fd: u32, offset: u64, len: u64) -> WasiResult<i32> {
-        Ok(unsafe { preview1::fd_allocate(fd as i32, offset, len) } as i32)
+        Ok(unsafe { host::fd_allocate(fd as i32, offset, len) } as i32)
     }
 
     pub fn fd_fdstat_set_rights(
@@ -559,13 +554,12 @@ impl PassthroughWasiImpl {
         fs_rights_base: u64,
         fs_rights_inheriting: u64,
     ) -> WasiResult<i32> {
-        let errno =
-            unsafe { preview1::fd_fdstat_set_rights(fd, fs_rights_base, fs_rights_inheriting) };
+        let errno = unsafe { host::fd_fdstat_set_rights(fd, fs_rights_base, fs_rights_inheriting) };
         Ok(errno as i32)
     }
 
     pub fn fd_renumber(&self, fd: u32, to: u32) -> WasiResult<i32> {
-        Ok(unsafe { preview1::fd_renumber(fd as i32, to as i32) } as i32)
+        Ok(unsafe { host::fd_renumber(fd as i32, to as i32) } as i32)
     }
 
     pub fn fd_filestat_set_times(
@@ -575,7 +569,7 @@ impl PassthroughWasiImpl {
         mtim: u64,
         fst_flags: u32,
     ) -> WasiResult<i32> {
-        Ok(unsafe { preview1::fd_filestat_set_times(fd, atim, mtim, fst_flags) } as i32)
+        Ok(unsafe { host::fd_filestat_set_times(fd, atim, mtim, fst_flags) } as i32)
     }
 
     pub fn path_link(
@@ -590,7 +584,7 @@ impl PassthroughWasiImpl {
         new_path_len: Size,
     ) -> WasiResult<i32> {
         let errno = unsafe {
-            preview1::path_link(
+            host::path_link(
                 old_fd,
                 old_flags,
                 host_ptr(memory, old_path_ptr),
@@ -614,7 +608,7 @@ impl PassthroughWasiImpl {
         new_path_len: Size,
     ) -> WasiResult<i32> {
         let errno = unsafe {
-            preview1::path_rename(
+            host::path_rename(
                 old_fd,
                 host_ptr(memory, old_path_ptr),
                 old_path_len,
@@ -636,7 +630,7 @@ impl PassthroughWasiImpl {
         new_path_len: Size,
     ) -> WasiResult<i32> {
         let errno = unsafe {
-            preview1::path_symlink(
+            host::path_symlink(
                 host_ptr(memory, old_path_ptr),
                 old_path_len,
                 fd,
@@ -654,7 +648,7 @@ impl PassthroughWasiImpl {
         flags: u32,
         fd_ptr: Ptr,
     ) -> WasiResult<i32> {
-        let errno = unsafe { preview1::sock_accept(fd, flags, host_ptr(memory, fd_ptr)) };
+        let errno = unsafe { socket::sock_accept(fd, flags, host_ptr(memory, fd_ptr)) };
         Ok(errno as i32)
     }
 
@@ -670,7 +664,7 @@ impl PassthroughWasiImpl {
     ) -> WasiResult<i32> {
         let iovecs = collect_iovecs(memory.get_memory_direct_access(), ri_data_ptr, ri_data_len)?;
         let errno = unsafe {
-            preview1::sock_recv(
+            socket::sock_recv(
                 fd,
                 iovecs.as_ptr(),
                 ri_data_len,
@@ -693,7 +687,7 @@ impl PassthroughWasiImpl {
     ) -> WasiResult<i32> {
         let iovecs = collect_iovecs(memory.get_memory_direct_access(), si_data_ptr, si_data_len)?;
         let errno = unsafe {
-            preview1::sock_send(
+            socket::sock_send(
                 fd,
                 iovecs.as_ptr(),
                 si_data_len,
@@ -705,6 +699,6 @@ impl PassthroughWasiImpl {
     }
 
     pub fn sock_shutdown(&self, fd: u32, how: u32) -> WasiResult<i32> {
-        Ok(unsafe { preview1::sock_shutdown(fd, how) } as i32)
+        Ok(unsafe { socket::sock_shutdown(fd, how) } as i32)
     }
 }

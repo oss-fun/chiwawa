@@ -1,4 +1,4 @@
-//! The `wasi_snapshot_preview1` functions that Chiwawa imports from its host.
+//! The `wasi_snapshot_preview1` functions that both the p1 and the p2 build import.
 
 use super::passthrough::WasiIovec;
 
@@ -128,21 +128,4 @@ extern "C" {
         new_path: *const u8,
         new_path_len: u32,
     ) -> u16;
-    pub(crate) fn sock_accept(fd: u32, flags: u32, fd_ptr: *mut u32) -> u16;
-    pub(crate) fn sock_recv(
-        fd: u32,
-        ri_data: *const WasiIovec,
-        ri_data_len: u32,
-        ri_flags: u32,
-        ro_datalen: *mut u32,
-        ro_flags: *mut u32,
-    ) -> u16;
-    pub(crate) fn sock_send(
-        fd: u32,
-        si_data: *const WasiIovec,
-        si_data_len: u32,
-        si_flags: u32,
-        so_datalen: *mut u32,
-    ) -> u16;
-    pub(crate) fn sock_shutdown(fd: u32, how: u32) -> u16;
 }
