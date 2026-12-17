@@ -21,10 +21,10 @@ pub mod wasmedge;
 cfg_if::cfg_if! {
     if #[cfg(target_env = "p2")] {
         mod p2_host;
-        pub(crate) use p2_host::{sock_accept, sock_recv, sock_send, sock_shutdown};
+        pub(crate) use p2_host::{fd_close, sock_accept, sock_recv, sock_send, sock_shutdown};
     } else {
         mod p1_host;
-        pub(crate) use p1_host::{sock_accept, sock_recv, sock_send, sock_shutdown};
+        pub(crate) use p1_host::{fd_close, sock_accept, sock_recv, sock_send, sock_shutdown};
     }
 }
 
@@ -136,26 +136,48 @@ pub(crate) fn encode<T: Copy + PartialEq>(table: &[(i32, T)], value: T) -> i32 {
 
 /// What a host's socket extension provides.
 pub(crate) trait Backend {
-    fn open(family: AddressFamily, ty: SocketType) -> WasiResult<i32>;
-    fn bind(fd: i32, addr: &SocketAddr) -> WasiResult<()>;
-    fn connect(fd: i32, addr: &SocketAddr) -> WasiResult<()>;
-    fn listen(fd: i32, backlog: i32) -> WasiResult<()>;
-    fn local_addr(fd: i32) -> WasiResult<SocketAddr>;
-    fn peer_addr(fd: i32) -> WasiResult<SocketAddr>;
+    fn open(_family: AddressFamily, _ty: SocketType) -> WasiResult<i32> {
+        Err(WasiError::NotSup)
+    }
+    fn bind(_fd: i32, _addr: &SocketAddr) -> WasiResult<()> {
+        Err(WasiError::NotSup)
+    }
+    fn connect(_fd: i32, _addr: &SocketAddr) -> WasiResult<()> {
+        Err(WasiError::NotSup)
+    }
+    fn listen(_fd: i32, _backlog: i32) -> WasiResult<()> {
+        Err(WasiError::NotSup)
+    }
+    fn local_addr(_fd: i32) -> WasiResult<SocketAddr> {
+        Err(WasiError::NotSup)
+    }
+    fn peer_addr(_fd: i32) -> WasiResult<SocketAddr> {
+        Err(WasiError::NotSup)
+    }
     /// Returns the byte count and the sender.
-    fn recv_from(fd: i32, iovs: &[WasiIovec], flags: u32) -> WasiResult<(u32, SocketAddr)>;
-    fn send_to(fd: i32, iovs: &[WasiIovec], flags: u32, to: &SocketAddr) -> WasiResult<u32>;
+    fn recv_from(_fd: i32, _iovs: &[WasiIovec], _flags: u32) -> WasiResult<(u32, SocketAddr)> {
+        Err(WasiError::NotSup)
+    }
+    fn send_to(_fd: i32, _iovs: &[WasiIovec], _flags: u32, _to: &SocketAddr) -> WasiResult<u32> {
+        Err(WasiError::NotSup)
+    }
     /// Resolves `node` and `service`: at most `max` results, and how many
     /// the host found.
     fn resolve(
-        node: &str,
-        service: &str,
-        family: AddressFamily,
-        ty: SocketType,
-        max: usize,
-    ) -> WasiResult<(Vec<Resolved>, usize)>;
-    fn set_opt(fd: i32, opt: SockOpt, value: OptValue) -> WasiResult<()>;
-    fn get_opt(fd: i32, opt: SockOpt) -> WasiResult<OptValue>;
+        _node: &str,
+        _service: &str,
+        _family: AddressFamily,
+        _ty: SocketType,
+        _max: usize,
+    ) -> WasiResult<(Vec<Resolved>, usize)> {
+        Err(WasiError::NotSup)
+    }
+    fn set_opt(_fd: i32, _opt: SockOpt, _value: OptValue) -> WasiResult<()> {
+        Err(WasiError::NotSup)
+    }
+    fn get_opt(_fd: i32, _opt: SockOpt) -> WasiResult<OptValue> {
+        Err(WasiError::NotSup)
+    }
 }
 
 cfg_if::cfg_if! {
@@ -163,53 +185,15 @@ cfg_if::cfg_if! {
         pub(crate) type Host = wamr::host::Wamr;
     } else if #[cfg(feature = "socket-wasmedge")] {
         pub(crate) type Host = wasmedge::host::WasmEdge;
+    } else if #[cfg(target_env = "p2")] {
+        pub(crate) type Host = p2_host::WasiLibc;
     } else {
         pub(crate) type Host = NoHost;
 
         /// The backend of a build without a host feature.
         pub(crate) struct NoHost;
 
-        impl Backend for NoHost {
-            fn open(_: AddressFamily, _: SocketType) -> WasiResult<i32> {
-                Err(WasiError::NotSup)
-            }
-            fn bind(_: i32, _: &SocketAddr) -> WasiResult<()> {
-                Err(WasiError::NotSup)
-            }
-            fn connect(_: i32, _: &SocketAddr) -> WasiResult<()> {
-                Err(WasiError::NotSup)
-            }
-            fn listen(_: i32, _: i32) -> WasiResult<()> {
-                Err(WasiError::NotSup)
-            }
-            fn local_addr(_: i32) -> WasiResult<SocketAddr> {
-                Err(WasiError::NotSup)
-            }
-            fn peer_addr(_: i32) -> WasiResult<SocketAddr> {
-                Err(WasiError::NotSup)
-            }
-            fn recv_from(_: i32, _: &[WasiIovec], _: u32) -> WasiResult<(u32, SocketAddr)> {
-                Err(WasiError::NotSup)
-            }
-            fn send_to(_: i32, _: &[WasiIovec], _: u32, _: &SocketAddr) -> WasiResult<u32> {
-                Err(WasiError::NotSup)
-            }
-            fn resolve(
-                _: &str,
-                _: &str,
-                _: AddressFamily,
-                _: SocketType,
-                _: usize,
-            ) -> WasiResult<(Vec<Resolved>, usize)> {
-                Err(WasiError::NotSup)
-            }
-            fn set_opt(_: i32, _: SockOpt, _: OptValue) -> WasiResult<()> {
-                Err(WasiError::NotSup)
-            }
-            fn get_opt(_: i32, _: SockOpt) -> WasiResult<OptValue> {
-                Err(WasiError::NotSup)
-            }
-        }
+        impl Backend for NoHost {}
     }
 }
 

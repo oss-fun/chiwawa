@@ -1,5 +1,6 @@
-//! The `sock_*` functions that a p1 build imports from its host.
+//! The socket functions of a p1 build, which its host provides.
 
+pub(crate) use crate::wasi::host::fd_close;
 use crate::wasi::passthrough::WasiIovec;
 
 #[link(wasm_import_module = "wasi_snapshot_preview1")]

@@ -133,7 +133,7 @@ impl PassthroughWasiImpl {
     }
 
     pub fn fd_close(&self, fd: Fd) -> WasiResult<i32> {
-        Ok(unsafe { host::fd_close(fd as u32) } as i32)
+        Ok(unsafe { socket::fd_close(fd as u32) } as i32)
     }
 
     pub fn environ_get(

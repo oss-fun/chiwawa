@@ -10,8 +10,8 @@ use crate::structure::module::{SocketExt, WasiFuncType};
 use crate::wasi::host;
 use crate::wasi::passthrough::WasiIovec;
 use crate::wasi::socket::{
-    read_array, read_bytes, write_bytes, AddressFamily, Backend, Host, OptValue, Resolved, SockOpt,
-    SocketType,
+    self, read_array, read_bytes, write_bytes, AddressFamily, Backend, Host, OptValue, Resolved,
+    SockOpt, SocketType,
 };
 use crate::wasi::{Args, WasiError, WasiResult};
 use serde::{Deserialize, Serialize};
@@ -632,7 +632,7 @@ fn reopen_socket(socket: &Socket) -> WasiResult<i32> {
     let fd = Host::open(socket.family, socket.ty)?;
     let shaped = shape_socket(fd, socket);
     if shaped.is_err() {
-        unsafe { host::fd_close(fd as u32) };
+        unsafe { socket::fd_close(fd as u32) };
     }
     shaped.map(|()| fd)
 }
