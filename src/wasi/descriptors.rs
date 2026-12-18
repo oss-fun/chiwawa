@@ -8,10 +8,11 @@ use crate::execution::mem::MemAddr;
 use crate::execution::value::{Num, Val};
 use crate::structure::module::{SocketExt, WasiFuncType};
 use crate::wasi::host;
+use crate::wasi::host_fd;
 use crate::wasi::passthrough::WasiIovec;
 use crate::wasi::socket::{
-    self, read_array, read_bytes, write_bytes, AddressFamily, Backend, Host, OptValue, Resolved,
-    SockOpt, SocketType,
+    read_array, read_bytes, write_bytes, AddressFamily, Backend, Host, OptValue, Resolved, SockOpt,
+    SocketType,
 };
 use crate::wasi::{Args, WasiError, WasiResult};
 use serde::{Deserialize, Serialize};
@@ -632,7 +633,7 @@ fn reopen_socket(socket: &Socket) -> WasiResult<i32> {
     let fd = Host::open(socket.family, socket.ty)?;
     let shaped = shape_socket(fd, socket);
     if shaped.is_err() {
-        unsafe { socket::fd_close(fd as u32) };
+        unsafe { host_fd::fd_close(fd as u32) };
     }
     shaped.map(|()| fd)
 }
@@ -643,7 +644,7 @@ fn shape_socket(fd: i32, socket: &Socket) -> WasiResult<()> {
         Host::set_opt(fd, *opt, *value)?;
     }
     if let Some(flags) = socket.fdflags {
-        check(unsafe { host::fd_fdstat_set_flags(fd as u32, flags as u32) })?;
+        check(unsafe { host_fd::fd_fdstat_set_flags(fd as u32, flags as u32) })?;
     }
     if let Some(addr) = &socket.bound {
         Host::bind(fd, addr)?;

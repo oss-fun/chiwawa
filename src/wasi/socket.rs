@@ -20,11 +20,11 @@ pub mod wasmedge;
 
 cfg_if::cfg_if! {
     if #[cfg(target_env = "p2")] {
-        mod p2_host;
-        pub(crate) use p2_host::{fd_close, sock_accept, sock_recv, sock_send, sock_shutdown};
+        pub(crate) mod p2_host;
+        pub(crate) use p2_host::{sock_accept, sock_recv, sock_send, sock_shutdown};
     } else {
         mod p1_host;
-        pub(crate) use p1_host::{fd_close, sock_accept, sock_recv, sock_send, sock_shutdown};
+        pub(crate) use p1_host::{sock_accept, sock_recv, sock_send, sock_shutdown};
     }
 }
 

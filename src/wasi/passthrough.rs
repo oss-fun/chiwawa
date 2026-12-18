@@ -10,8 +10,8 @@ use WasiError;
 /// An iovec is the address and length of a buffer, in the Preview 1 layout.
 #[repr(C)]
 pub(crate) struct WasiIovec {
-    buf: *const u8,
-    buf_len: u32,
+    pub(crate) buf: *const u8,
+    pub(crate) buf_len: u32,
 }
 
 /// The guest memory range `len` bytes from `start`, unless it overflows.
@@ -95,7 +95,8 @@ impl PassthroughWasiImpl {
     ) -> WasiResult<i32> {
         let iovecs = collect_iovecs(memory.get_memory_direct_access(), iovs_ptr, iovs_len)?;
         let mut nwritten: u32 = 0;
-        let errno = unsafe { host::fd_write(fd as u32, iovecs.as_ptr(), iovs_len, &mut nwritten) };
+        let errno =
+            unsafe { host_fd::fd_write(fd as u32, iovecs.as_ptr(), iovs_len, &mut nwritten) };
         if errno == 0 {
             store_u32(memory, nwritten_ptr, nwritten);
         }
@@ -112,7 +113,7 @@ impl PassthroughWasiImpl {
     ) -> WasiResult<i32> {
         let iovecs = collect_iovecs(memory.get_memory_direct_access(), iovs_ptr, iovs_len)?;
         let mut nread: u32 = 0;
-        let errno = unsafe { host::fd_read(fd as u32, iovecs.as_ptr(), iovs_len, &mut nread) };
+        let errno = unsafe { host_fd::fd_read(fd as u32, iovecs.as_ptr(), iovs_len, &mut nread) };
         if errno == 0 {
             store_u32(memory, nread_ptr, nread);
         }
@@ -133,7 +134,7 @@ impl PassthroughWasiImpl {
     }
 
     pub fn fd_close(&self, fd: Fd) -> WasiResult<i32> {
-        Ok(unsafe { socket::fd_close(fd as u32) } as i32)
+        Ok(unsafe { host_fd::fd_close(fd as u32) } as i32)
     }
 
     pub fn environ_get(
@@ -278,7 +279,7 @@ impl PassthroughWasiImpl {
     }
 
     pub fn fd_fdstat_get(&self, memory: &MemAddr, fd: Fd, stat_ptr: Ptr) -> WasiResult<i32> {
-        let errno = unsafe { host::fd_fdstat_get(fd as u32, host_ptr(memory, stat_ptr)) };
+        let errno = unsafe { host_fd::fd_fdstat_get(fd as u32, host_ptr(memory, stat_ptr)) };
         Ok(errno as i32)
     }
 
@@ -383,7 +384,7 @@ impl PassthroughWasiImpl {
     }
 
     pub fn fd_fdstat_set_flags(&self, fd: Fd, flags: u32) -> WasiResult<i32> {
-        Ok(unsafe { host::fd_fdstat_set_flags(fd as u32, flags) } as i32)
+        Ok(unsafe { host_fd::fd_fdstat_set_flags(fd as u32, flags) } as i32)
     }
 
     pub fn fd_filestat_set_size(&self, fd: Fd, size: u64) -> WasiResult<i32> {

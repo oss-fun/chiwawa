@@ -3,7 +3,7 @@
 //! wasi-libc and the adapter number their fds separately, so a wasi-libc fd gets a host number above every adapter fd.
 
 use super::{AddressFamily, Backend, SocketType};
-use crate::wasi::host::{self, fd_fdstat_get};
+use crate::wasi::host;
 use crate::wasi::passthrough::WasiIovec;
 use crate::wasi::{WasiError, WasiResult};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -18,8 +18,15 @@ const SOCK_STREAM: i32 = 6;
 const SOL_SOCKET: i32 = 0x7fffffff;
 const SO_TYPE: i32 = 3;
 const SOCK_NONBLOCK: i32 = 0x4000;
+const F_GETFL: i32 = 3;
+const F_SETFL: i32 = 4;
 
+/// wasi-libc gives `O_NONBLOCK` the value of the Preview 1 flag `FDFLAGS_NONBLOCK`.
+const O_NONBLOCK: i32 = FDFLAGS_NONBLOCK as i32;
 const FDFLAGS_NONBLOCK: u32 = 1 << 2;
+
+/// The Preview 1 rights of a socket: read, set flags, write, poll, shut down, and accept.
+const SOCKET_RIGHTS: u64 = 1 << 1 | 1 << 3 | 1 << 6 | 1 << 27 | 1 << 28 | 1 << 29;
 
 extern "C" {
     fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
@@ -31,6 +38,24 @@ extern "C" {
     fn accept4(fd: i32, addr: *mut SockAddr, len: *mut u32, flags: i32) -> i32;
     fn getsockname(fd: i32, addr: *mut SockAddr, len: *mut u32) -> i32;
     fn getpeername(fd: i32, addr: *mut SockAddr, len: *mut u32) -> i32;
+    fn recvfrom(
+        fd: i32,
+        buf: *mut u8,
+        len: usize,
+        flags: i32,
+        addr: *mut SockAddr,
+        addr_len: *mut u32,
+    ) -> isize;
+    fn sendto(
+        fd: i32,
+        buf: *const u8,
+        len: usize,
+        flags: i32,
+        addr: *const SockAddr,
+        addr_len: u32,
+    ) -> isize;
+    fn shutdown(fd: i32, how: i32) -> i32;
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
 }
 
 /// The `sockaddr_in` or `sockaddr_in6` of wasi-libc, which `family` tells apart.
@@ -100,10 +125,11 @@ fn libc_number(host_fd: i32) -> Option<i32> {
     host_fd.checked_sub(SOCKET_FDS).filter(|fd| *fd >= 0)
 }
 
-/// Whether a wasi-libc fd is a socket, because its table also holds the stdio and files of Chiwawa.
-fn is_socket(libc_fd: i32) -> bool {
+/// The type of a wasi-libc socket, or `None` for the stdio and files of Chiwawa, which the same table holds.
+fn socket_type(libc_fd: i32) -> Option<i32> {
     let (mut ty, mut len) = (0, std::mem::size_of::<i32>() as u32);
-    unsafe { getsockopt(libc_fd, SOL_SOCKET, SO_TYPE, &mut ty, &mut len) == 0 }
+    let found = unsafe { getsockopt(libc_fd, SOL_SOCKET, SO_TYPE, &mut ty, &mut len) == 0 };
+    found.then_some(ty)
 }
 
 /// The errno of the last failed wasi-libc call, whose numbers are the Preview 1 numbers.
@@ -122,7 +148,7 @@ fn check(result: i32) -> WasiResult<i32> {
 
 fn libc_socket(host_fd: i32) -> WasiResult<i32> {
     match libc_number(host_fd) {
-        Some(libc_fd) if is_socket(libc_fd) => Ok(libc_fd),
+        Some(libc_fd) if socket_type(libc_fd).is_some() => Ok(libc_fd),
         Some(_) => Err(WasiError::BadF),
         None => Err(WasiError::from_errno(not_a_socket(host_fd as u32))),
     }
@@ -135,6 +161,59 @@ fn read_addr(
     let (mut addr, mut len) = (SockAddr::EMPTY, SOCKADDR_IN6_SIZE);
     check(unsafe { read(libc_socket(host_fd)?, &mut addr, &mut len) })?;
     addr.decode()
+}
+
+fn errno(result: WasiResult<()>) -> u16 {
+    match result {
+        Ok(()) => 0,
+        Err(e) => e.to_errno() as u16,
+    }
+}
+
+/// wasi-libc has no receive flag and no send flag.
+fn no_flags(flags: u32) -> WasiResult<()> {
+    match flags {
+        0 => Ok(()),
+        _ => Err(WasiError::NotSup),
+    }
+}
+
+fn receive(libc_fd: i32, iovs: &[WasiIovec], from: Option<&mut SockAddr>) -> WasiResult<u32> {
+    let capacity = iovs.iter().map(|iov| iov.buf_len as usize).sum();
+    let mut bytes = vec![0u8; capacity];
+    let mut from_len = SOCKADDR_IN6_SIZE;
+    let (from, from_len) = match from {
+        Some(from) => (from as *mut SockAddr, &mut from_len as *mut u32),
+        None => (std::ptr::null_mut(), std::ptr::null_mut()),
+    };
+    let received = unsafe { recvfrom(libc_fd, bytes.as_mut_ptr(), capacity, 0, from, from_len) };
+    let count = check(received as i32)? as usize;
+    let mut rest = &bytes[..count];
+    for iov in iovs {
+        let (head, tail) = rest.split_at(rest.len().min(iov.buf_len as usize));
+        if !head.is_empty() {
+            unsafe { std::ptr::copy_nonoverlapping(head.as_ptr(), iov.buf as *mut u8, head.len()) };
+        }
+        rest = tail;
+    }
+    Ok(count as u32)
+}
+
+/// Sends the bytes of all iovecs in one call, to `to` or to the peer of a connected socket.
+fn transmit(libc_fd: i32, iovs: &[WasiIovec], to: Option<&SocketAddr>) -> WasiResult<u32> {
+    let mut bytes = Vec::new();
+    for iov in iovs.iter().filter(|iov| iov.buf_len != 0) {
+        bytes.extend_from_slice(unsafe {
+            std::slice::from_raw_parts(iov.buf, iov.buf_len as usize)
+        });
+    }
+    let to = to.map(SockAddr::encode);
+    let (to, to_len) = match &to {
+        Some((addr, len)) => (addr as *const SockAddr, *len),
+        None => (std::ptr::null(), 0),
+    };
+    let sent = unsafe { sendto(libc_fd, bytes.as_ptr(), bytes.len(), 0, to, to_len) };
+    check(sent as i32).map(|count| count as u32)
 }
 
 pub(crate) struct WasiLibc;
@@ -170,13 +249,31 @@ impl Backend for WasiLibc {
     fn peer_addr(fd: i32) -> WasiResult<SocketAddr> {
         read_addr(fd, getpeername)
     }
+    /// A stream socket gives its peer as the sender, because wasi-libc gives no sender for a stream.
+    fn recv_from(fd: i32, iovs: &[WasiIovec], flags: u32) -> WasiResult<(u32, SocketAddr)> {
+        let socket = libc_socket(fd)?;
+        no_flags(flags)?;
+        if socket_type(socket) == Some(SOCK_STREAM) {
+            let count = receive(socket, iovs, None)?;
+            let no_peer = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+            return Ok((count, Self::peer_addr(fd).unwrap_or(no_peer)));
+        }
+        let mut from = SockAddr::EMPTY;
+        let count = receive(socket, iovs, Some(&mut from))?;
+        Ok((count, from.decode()?))
+    }
+    fn send_to(fd: i32, iovs: &[WasiIovec], flags: u32, to: &SocketAddr) -> WasiResult<u32> {
+        let socket = libc_socket(fd)?;
+        no_flags(flags)?;
+        transmit(socket, iovs, Some(to))
+    }
 }
 
 /// # Safety
 /// The function reads no pointer, and is unsafe only to match the import in `p1_host.rs`.
 pub(crate) unsafe fn fd_close(fd: u32) -> u16 {
     match libc_number(fd as i32) {
-        Some(libc_fd) if !is_socket(libc_fd) => WasiError::BadF.to_errno() as u16,
+        Some(libc_fd) if socket_type(libc_fd).is_none() => WasiError::BadF.to_errno() as u16,
         Some(libc_fd) if close(libc_fd) == 0 => 0,
         Some(_) => last_errno(),
         None => host::fd_close(fd),
@@ -185,7 +282,7 @@ pub(crate) unsafe fn fd_close(fd: u32) -> u16 {
 
 fn not_a_socket(fd: u32) -> u16 {
     let mut stat = [0u64; 3];
-    match unsafe { fd_fdstat_get(fd, stat.as_mut_ptr().cast()) } {
+    match unsafe { host::fd_fdstat_get(fd, stat.as_mut_ptr().cast()) } {
         0 => WasiError::NotSock.to_errno() as u16,
         errno => errno,
     }
@@ -215,32 +312,110 @@ pub(crate) unsafe fn sock_accept(fd: u32, flags: u32, fd_ptr: *mut u32) -> u16 {
 }
 
 /// # Safety
-/// The function reads no pointer, and is unsafe only to match the import in `p1_host.rs`.
+/// `ri_data` must point to `ri_data_len` iovecs, and `ro_datalen` and `ro_flags` must be valid for writes at any alignment.
 pub(crate) unsafe fn sock_recv(
     fd: u32,
-    _ri_data: *const WasiIovec,
-    _ri_data_len: u32,
-    _ri_flags: u32,
-    _ro_datalen: *mut u32,
-    _ro_flags: *mut u32,
+    ri_data: *const WasiIovec,
+    ri_data_len: u32,
+    ri_flags: u32,
+    ro_datalen: *mut u32,
+    ro_flags: *mut u32,
 ) -> u16 {
-    not_a_socket(fd)
+    let iovs = std::slice::from_raw_parts(ri_data, ri_data_len as usize);
+    let received = libc_socket(fd as i32).and_then(|socket| {
+        no_flags(ri_flags)?;
+        receive(socket, iovs, None)
+    });
+    errno(received.map(|count| {
+        ro_datalen.write_unaligned(count);
+        ro_flags.cast::<u16>().write_unaligned(0);
+    }))
 }
 
 /// # Safety
-/// The function reads no pointer, and is unsafe only to match the import in `p1_host.rs`.
+/// `si_data` must point to `si_data_len` iovecs, and `so_datalen` must be valid for a write at any alignment.
 pub(crate) unsafe fn sock_send(
     fd: u32,
-    _si_data: *const WasiIovec,
-    _si_data_len: u32,
-    _si_flags: u32,
-    _so_datalen: *mut u32,
+    si_data: *const WasiIovec,
+    si_data_len: u32,
+    si_flags: u32,
+    so_datalen: *mut u32,
 ) -> u16 {
-    not_a_socket(fd)
+    let iovs = std::slice::from_raw_parts(si_data, si_data_len as usize);
+    let sent = libc_socket(fd as i32).and_then(|socket| {
+        no_flags(si_flags)?;
+        transmit(socket, iovs, None)
+    });
+    errno(sent.map(|count| so_datalen.write_unaligned(count)))
 }
 
 /// # Safety
 /// The function reads no pointer, and is unsafe only to match the import in `p1_host.rs`.
-pub(crate) unsafe fn sock_shutdown(fd: u32, _how: u32) -> u16 {
-    not_a_socket(fd)
+pub(crate) unsafe fn sock_shutdown(fd: u32, how: u32) -> u16 {
+    let shut = libc_socket(fd as i32).and_then(|socket| check(shutdown(socket, how as i32)));
+    errno(shut.map(drop))
+}
+
+/// # Safety
+/// `iovs` must point to `iovs_len` iovecs, and `nread` must be valid for a write at any alignment.
+pub(crate) unsafe fn fd_read(
+    fd: u32,
+    iovs: *const WasiIovec,
+    iovs_len: u32,
+    nread: *mut u32,
+) -> u16 {
+    if libc_number(fd as i32).is_none() {
+        return host::fd_read(fd, iovs, iovs_len, nread);
+    }
+    let iovs = std::slice::from_raw_parts(iovs, iovs_len as usize);
+    let received = libc_socket(fd as i32).and_then(|socket| receive(socket, iovs, None));
+    errno(received.map(|count| nread.write_unaligned(count)))
+}
+
+/// # Safety
+/// `iovs` must point to `iovs_len` iovecs, and `nwritten` must be valid for a write at any alignment.
+pub(crate) unsafe fn fd_write(
+    fd: u32,
+    iovs: *const WasiIovec,
+    iovs_len: u32,
+    nwritten: *mut u32,
+) -> u16 {
+    if libc_number(fd as i32).is_none() {
+        return host::fd_write(fd, iovs, iovs_len, nwritten);
+    }
+    let iovs = std::slice::from_raw_parts(iovs, iovs_len as usize);
+    let sent = libc_socket(fd as i32).and_then(|socket| transmit(socket, iovs, None));
+    errno(sent.map(|count| nwritten.write_unaligned(count)))
+}
+
+/// # Safety
+/// `stat` must be valid for a write of the 24 bytes of a Preview 1 `fdstat`.
+pub(crate) unsafe fn fd_fdstat_get(fd: u32, stat: *mut u8) -> u16 {
+    let Some(libc_fd) = libc_number(fd as i32) else {
+        return host::fd_fdstat_get(fd, stat);
+    };
+    let Some(ty) = socket_type(libc_fd) else {
+        return WasiError::BadF.to_errno() as u16;
+    };
+    let flags = (fcntl(libc_fd, F_GETFL) & O_NONBLOCK) as u16;
+    let mut fdstat = [0u8; 24];
+    fdstat[0] = ty as u8;
+    fdstat[2..4].copy_from_slice(&flags.to_le_bytes());
+    fdstat[8..16].copy_from_slice(&SOCKET_RIGHTS.to_le_bytes());
+    fdstat[16..24].copy_from_slice(&SOCKET_RIGHTS.to_le_bytes());
+    stat.copy_from_nonoverlapping(fdstat.as_ptr(), fdstat.len());
+    0
+}
+
+/// # Safety
+/// The function reads no pointer, and is unsafe only to match the import in `p1_host.rs`.
+pub(crate) unsafe fn fd_fdstat_set_flags(fd: u32, flags: u32) -> u16 {
+    if libc_number(fd as i32).is_none() {
+        return host::fd_fdstat_set_flags(fd, flags);
+    }
+    let set = libc_socket(fd as i32).and_then(|socket| match flags & !FDFLAGS_NONBLOCK {
+        0 => check(fcntl(socket, F_SETFL, flags as i32)),
+        _ => Err(WasiError::Inval),
+    });
+    errno(set.map(drop))
 }

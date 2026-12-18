@@ -27,6 +27,7 @@
 pub mod descriptors;
 pub mod error;
 mod host;
+mod host_fd;
 pub mod passthrough;
 pub mod socket;
 #[cfg(feature = "threads")]
