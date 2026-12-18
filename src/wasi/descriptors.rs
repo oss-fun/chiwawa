@@ -7,13 +7,11 @@
 use crate::execution::mem::MemAddr;
 use crate::execution::value::{Num, Val};
 use crate::structure::module::{SocketExt, WasiFuncType};
-use crate::wasi::passthrough::{
-    __wasi_fd_close, __wasi_fd_fdstat_get, __wasi_fd_fdstat_set_flags, __wasi_fd_seek,
-    __wasi_fd_tell, __wasi_path_open, __wasi_poll_oneoff, WasiIovec,
-};
+use crate::wasi::host;
+use crate::wasi::passthrough::WasiIovec;
 use crate::wasi::socket::{
-    read_array, read_bytes, write_bytes, AddressFamily, Backend, Host, OptValue, Resolved, SockOpt,
-    SocketType,
+    self, read_array, read_bytes, write_bytes, AddressFamily, Backend, Host, OptValue, Resolved,
+    SockOpt, SocketType,
 };
 use crate::wasi::{Args, WasiError, WasiResult};
 use serde::{Deserialize, Serialize};
@@ -40,7 +38,6 @@ const FIRST_ALIAS: i32 = 3;
 struct File {
     dirfd: u32,
     dirflags: u32,
-    /// The path ends with a NUL byte.
     path: Vec<u8>,
     oflags: u16,
     rights_base: u64,
@@ -129,7 +126,7 @@ fn check(errno: u16) -> WasiResult<()> {
 
 fn host_fd_is_open(fd: i32) -> bool {
     let mut stat = [0u8; 24];
-    unsafe { __wasi_fd_fdstat_get(fd as u32, stat.as_mut_ptr()) == 0 }
+    unsafe { host::fd_fdstat_get(fd as u32, stat.as_mut_ptr()) == 0 }
 }
 
 impl State {
@@ -389,7 +386,7 @@ fn poll_oneoff(
     let mut events = vec![0u8; count * EVENT_SIZE];
     let mut nevents = 0u32;
     let errno = unsafe {
-        __wasi_poll_oneoff(
+        host::poll_oneoff(
             subscriptions.as_ptr(),
             events.as_mut_ptr(),
             nsubscriptions,
@@ -417,8 +414,7 @@ fn file_opened(
     fdflags: u32,
     opened_fd_ptr: u32,
 ) -> WasiResult<()> {
-    let mut path = read_bytes(memory, path_ptr as i32, path_len as usize)?;
-    path.push(0);
+    let path = read_bytes(memory, path_ptr as i32, path_len as usize)?;
     let fd = i32::from_le_bytes(read_array(memory, opened_fd_ptr as i32)?);
     lock_state().opened(
         fd,
@@ -551,7 +547,7 @@ pub fn snapshot() -> Vec<Descriptor> {
             saved.fd = state.to_guest(descriptor.fd);
             if let Kind::File(file) = &mut saved.kind {
                 let mut offset = 0;
-                if unsafe { __wasi_fd_tell(descriptor.fd as u32, &mut offset) } == 0 {
+                if unsafe { host::fd_tell(descriptor.fd as u32, &mut offset) } == 0 {
                     file.offset = offset;
                 }
                 file.dirfd = state.to_guest(file.dirfd as i32) as u32;
@@ -605,10 +601,11 @@ fn reopen_file(state: &State, file: &File) -> WasiResult<(i32, Kind)> {
     let dirfd = state.to_host(file.dirfd as i32)? as u32;
     let mut opened = 0;
     check(unsafe {
-        __wasi_path_open(
+        host::path_open(
             dirfd,
             file.dirflags,
             file.path.as_ptr(),
+            file.path.len() as u32,
             file.oflags & !(OFLAGS_EXCL | OFLAGS_TRUNC),
             file.rights_base,
             file.rights_inheriting,
@@ -618,9 +615,9 @@ fn reopen_file(state: &State, file: &File) -> WasiResult<(i32, Kind)> {
     })?;
     if file.offset != 0 {
         let mut offset = 0;
-        let errno = unsafe { __wasi_fd_seek(opened, file.offset as i64, WHENCE_SET, &mut offset) };
+        let errno = unsafe { host::fd_seek(opened, file.offset as i64, WHENCE_SET, &mut offset) };
         if errno != 0 {
-            unsafe { __wasi_fd_close(opened) };
+            unsafe { host::fd_close(opened) };
             return Err(WasiError::from_errno(errno));
         }
     }
@@ -635,7 +632,7 @@ fn reopen_socket(socket: &Socket) -> WasiResult<i32> {
     let fd = Host::open(socket.family, socket.ty)?;
     let shaped = shape_socket(fd, socket);
     if shaped.is_err() {
-        unsafe { __wasi_fd_close(fd as u32) };
+        unsafe { socket::fd_close(fd as u32) };
     }
     shaped.map(|()| fd)
 }
@@ -646,7 +643,7 @@ fn shape_socket(fd: i32, socket: &Socket) -> WasiResult<()> {
         Host::set_opt(fd, *opt, *value)?;
     }
     if let Some(flags) = socket.fdflags {
-        check(unsafe { __wasi_fd_fdstat_set_flags(fd as u32, flags as u32) })?;
+        check(unsafe { host::fd_fdstat_set_flags(fd as u32, flags as u32) })?;
     }
     if let Some(addr) = &socket.bound {
         Host::bind(fd, addr)?;

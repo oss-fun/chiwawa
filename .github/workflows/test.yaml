@@ -17,7 +17,7 @@ jobs:
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@nightly
       with:
-        targets: wasm32-wasip1, wasm32-wasip1-threads
+        targets: wasm32-wasip1, wasm32-wasip1-threads, wasm32-wasip2
         components: rustfmt
 
     - name: Checkout
@@ -52,6 +52,19 @@ jobs:
       run: |
         echo "Running wasm32-wasip1 tests with wasmtime (tco)"
         cargo test-wasmtime-tco --verbose
+
+    - name: Build (wasm32-wasip2, tco)
+      run: cargo build-tco-p2 --verbose
+
+    - name: Run tests (wasm32-wasip2, wasmtime + tco)
+      run: |
+        echo "Running wasm32-wasip2 tests with wasmtime (tco)"
+        cargo test-wasmtime-tco-p2 --verbose
+
+    - name: Run tests (wasm32-wasip2, wasmtime + legacy)
+      run: |
+        echo "Running wasm32-wasip2 tests with wasmtime (legacy)"
+        cargo test-wasmtime-legacy-p2 --verbose
 
     - name: Run a component from the command line
       run: ./tests/component-cli/run.sh

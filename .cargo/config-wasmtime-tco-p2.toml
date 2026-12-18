@@ -1,0 +1,9 @@
+[target.wasm32-wasip2]
+runner = ["wasmtime", "-S", "inherit-network=y", "--dir", ".", "--dir", "tests/testdir"]
+
+[build]
+target-dir = "target/wasmtime-tco-p2"
+rustflags = [
+  "-C", "target-feature=+multivalue,+tail-call",
+  "-C", "link-arg=-s",
+]
