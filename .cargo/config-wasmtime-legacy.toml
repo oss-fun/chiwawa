@@ -2,7 +2,7 @@
 runner = ["wasmtime", "--dir", ".", "--dir", "tests/testdir"]
 
 [target.wasm32-wasip2]
-runner = ["wasmtime", "-S", "inherit-network=y", "--dir", ".", "--dir", "tests/testdir"]
+runner = ["wasmtime", "-S", "inherit-network=y", "-S", "allow-ip-name-lookup=y", "--dir", ".", "--dir", "tests/testdir"]
 
 [build]
 target-dir = "target/wasmtime-legacy"

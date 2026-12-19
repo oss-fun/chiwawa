@@ -2,21 +2,46 @@
 //!
 //! wasi-libc and the adapter number their fds separately, so a wasi-libc fd gets a host number above every adapter fd.
 
-use super::{AddressFamily, Backend, SocketType};
+use super::{AddressFamily, Backend, OptValue, Resolved, SockOpt, SocketType};
 use crate::wasi::host;
 use crate::wasi::passthrough::WasiIovec;
 use crate::wasi::{WasiError, WasiResult};
+use std::ffi::{c_char, CString};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 /// The host number of wasi-libc fd 0, which is above the highest fd that the adapter gives.
 const SOCKET_FDS: i32 = 1 << 16;
 
+const AF_UNSPEC: i32 = 0;
 const AF_INET: i32 = 1;
 const AF_INET6: i32 = 2;
 const SOCK_DGRAM: i32 = 5;
 const SOCK_STREAM: i32 = 6;
 const SOL_SOCKET: i32 = 0x7fffffff;
+const SO_REUSEADDR: i32 = 2;
 const SO_TYPE: i32 = 3;
+const SO_SNDBUF: i32 = 7;
+const SO_RCVBUF: i32 = 8;
+const SO_KEEPALIVE: i32 = 9;
+const SO_RCVTIMEO: i32 = 66;
+const SO_SNDTIMEO: i32 = 67;
+const IPPROTO_IP: i32 = 0;
+const IP_TTL: i32 = 2;
+const IPPROTO_IPV6: i32 = 41;
+const IPV6_UNICAST_HOPS: i32 = 16;
+
+const EAI_BADFLAGS: i32 = -1;
+const EAI_NONAME: i32 = -2;
+const EAI_AGAIN: i32 = -3;
+const EAI_FAMILY: i32 = -6;
+const EAI_SOCKTYPE: i32 = -7;
+const EAI_SERVICE: i32 = -8;
+const EAI_MEMORY: i32 = -10;
+const EAI_SYSTEM: i32 = -11;
+
+/// The longest option value is a `timeval`, which holds seconds and microseconds as two i64.
+const OPT_VALUE_MAX: usize = 16;
+const MICROS_PER_SEC: u64 = 1_000_000;
 const SOCK_NONBLOCK: i32 = 0x4000;
 const F_GETFL: i32 = 3;
 const F_SETFL: i32 = 4;
@@ -31,7 +56,15 @@ const SOCKET_RIGHTS: u64 = 1 << 1 | 1 << 3 | 1 << 6 | 1 << 27 | 1 << 28 | 1 << 2
 extern "C" {
     fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
     fn close(fd: i32) -> i32;
-    fn getsockopt(fd: i32, level: i32, name: i32, value: *mut i32, len: *mut u32) -> i32;
+    fn getsockopt(fd: i32, level: i32, name: i32, value: *mut u8, len: *mut u32) -> i32;
+    fn setsockopt(fd: i32, level: i32, name: i32, value: *const u8, len: u32) -> i32;
+    fn getaddrinfo(
+        node: *const c_char,
+        service: *const c_char,
+        hints: *const AddrInfo,
+        list: *mut *mut AddrInfo,
+    ) -> i32;
+    fn freeaddrinfo(list: *mut AddrInfo);
     fn bind(fd: i32, addr: *const SockAddr, len: u32) -> i32;
     fn connect(fd: i32, addr: *const SockAddr, len: u32) -> i32;
     fn listen(fd: i32, backlog: i32) -> i32;
@@ -68,6 +101,18 @@ struct SockAddr {
     v4_or_flowinfo: [u8; 4],
     v6: [u8; 16],
     scope_id: u32,
+}
+
+#[repr(C)]
+struct AddrInfo {
+    flags: i32,
+    family: i32,
+    socktype: i32,
+    protocol: i32,
+    addr_len: u32,
+    addr: *const u8,
+    canonname: *const c_char,
+    next: *mut AddrInfo,
 }
 
 const SOCKADDR_IN_SIZE: u32 = 16;
@@ -128,7 +173,8 @@ fn libc_number(host_fd: i32) -> Option<i32> {
 /// The type of a wasi-libc socket, or `None` for the stdio and files of Chiwawa, which the same table holds.
 fn socket_type(libc_fd: i32) -> Option<i32> {
     let (mut ty, mut len) = (0, std::mem::size_of::<i32>() as u32);
-    let found = unsafe { getsockopt(libc_fd, SOL_SOCKET, SO_TYPE, &mut ty, &mut len) == 0 };
+    let value = (&mut ty as *mut i32).cast();
+    let found = unsafe { getsockopt(libc_fd, SOL_SOCKET, SO_TYPE, value, &mut len) == 0 };
     found.then_some(ty)
 }
 
@@ -216,6 +262,45 @@ fn transmit(libc_fd: i32, iovs: &[WasiIovec], to: Option<&SocketAddr>) -> WasiRe
     check(sent as i32).map(|count| count as u32)
 }
 
+/// Calls `call` with each level and name that wasi-libc has for the option, until one fits the address family of the socket.
+fn with_opt_name<T>(
+    opt: SockOpt,
+    mut call: impl FnMut(i32, i32) -> WasiResult<T>,
+) -> WasiResult<T> {
+    let names: &[(i32, i32)] = match opt {
+        SockOpt::ReuseAddr => &[(SOL_SOCKET, SO_REUSEADDR)],
+        SockOpt::KeepAlive => &[(SOL_SOCKET, SO_KEEPALIVE)],
+        SockOpt::RecvBufSize => &[(SOL_SOCKET, SO_RCVBUF)],
+        SockOpt::SendBufSize => &[(SOL_SOCKET, SO_SNDBUF)],
+        SockOpt::RecvTimeout => &[(SOL_SOCKET, SO_RCVTIMEO)],
+        SockOpt::SendTimeout => &[(SOL_SOCKET, SO_SNDTIMEO)],
+        SockOpt::IpTtl => &[(IPPROTO_IP, IP_TTL), (IPPROTO_IPV6, IPV6_UNICAST_HOPS)],
+        _ => &[],
+    };
+    let mut result = Err(WasiError::NoProtoOpt);
+    for &(level, name) in names {
+        result = call(level, name);
+        if !matches!(result, Err(WasiError::AfNoSupport)) {
+            break;
+        }
+    }
+    result
+}
+
+fn resolve_error(code: i32) -> WasiError {
+    match code {
+        EAI_BADFLAGS => WasiError::AiBadFlag,
+        EAI_NONAME => WasiError::AiNoName,
+        EAI_AGAIN => WasiError::AiAgain,
+        EAI_FAMILY => WasiError::AiFamily,
+        EAI_SOCKTYPE => WasiError::AiSockType,
+        EAI_SERVICE => WasiError::AiService,
+        EAI_MEMORY => WasiError::AiMemory,
+        EAI_SYSTEM => WasiError::from_errno(last_errno()),
+        _ => WasiError::AiFail,
+    }
+}
+
 pub(crate) struct WasiLibc;
 
 impl Backend for WasiLibc {
@@ -266,6 +351,119 @@ impl Backend for WasiLibc {
         let socket = libc_socket(fd)?;
         no_flags(flags)?;
         transmit(socket, iovs, Some(to))
+    }
+    /// wasi-libc ignores the type in the hints, so a result takes the type that the guest asks for.
+    fn resolve(
+        node: &str,
+        service: &str,
+        family: AddressFamily,
+        ty: SocketType,
+        max: usize,
+    ) -> WasiResult<(Vec<Resolved>, usize)> {
+        let node = CString::new(node).map_err(|_| WasiError::Inval)?;
+        let service = CString::new(service).map_err(|_| WasiError::Inval)?;
+        let or_null = |name: &CString| match name.as_bytes() {
+            [] => std::ptr::null(),
+            _ => name.as_ptr(),
+        };
+        let hints = AddrInfo {
+            flags: 0,
+            family: match family {
+                AddressFamily::Inet4 => AF_INET,
+                AddressFamily::Inet6 => AF_INET6,
+                AddressFamily::Unspec => AF_UNSPEC,
+            },
+            socktype: 0,
+            protocol: 0,
+            addr_len: 0,
+            addr: std::ptr::null(),
+            canonname: std::ptr::null(),
+            next: std::ptr::null_mut(),
+        };
+        let mut list = std::ptr::null_mut();
+        match unsafe { getaddrinfo(or_null(&node), or_null(&service), &hints, &mut list) } {
+            0 => {}
+            code => return Err(resolve_error(code)),
+        }
+        let mut found: Vec<Resolved> = Vec::new();
+        let mut next = list;
+        while let Some(info) = unsafe { next.as_ref() } {
+            next = info.next;
+            let mut addr = SockAddr::EMPTY;
+            let len = info.addr_len.min(SOCKADDR_IN6_SIZE) as usize;
+            if !info.addr.is_null() {
+                let to = (&mut addr as *mut SockAddr).cast();
+                unsafe { std::ptr::copy_nonoverlapping(info.addr, to, len) };
+            }
+            let Ok(addr) = addr.decode() else {
+                continue;
+            };
+            let ty = match (ty, info.socktype) {
+                (SocketType::Any, SOCK_DGRAM) => SocketType::Datagram,
+                (SocketType::Any, _) => SocketType::Stream,
+                (asked, _) => asked,
+            };
+            if !found
+                .iter()
+                .any(|known| known.addr == addr && known.ty == ty)
+            {
+                found.push(Resolved { addr, ty });
+            }
+        }
+        unsafe { freeaddrinfo(list) };
+        if found.is_empty() {
+            return Err(WasiError::AiNoName);
+        }
+        let total = found.len();
+        found.truncate(max);
+        Ok((found, total))
+    }
+    fn set_opt(fd: i32, opt: SockOpt, value: OptValue) -> WasiResult<()> {
+        let socket = libc_socket(fd)?;
+        let mut bytes = [0u8; OPT_VALUE_MAX];
+        let len = match value {
+            OptValue::Bool(on) => {
+                bytes[..4].copy_from_slice(&(on as i32).to_le_bytes());
+                4
+            }
+            OptValue::Size(size) => {
+                bytes[..4].copy_from_slice(&size.to_le_bytes());
+                4
+            }
+            OptValue::Ttl(ttl) => {
+                bytes[..4].copy_from_slice(&(ttl as i32).to_le_bytes());
+                4
+            }
+            OptValue::Timeout(micros) => {
+                bytes[..8].copy_from_slice(&(micros / MICROS_PER_SEC).to_le_bytes());
+                bytes[8..].copy_from_slice(&(micros % MICROS_PER_SEC).to_le_bytes());
+                16
+            }
+            OptValue::Linger { .. } | OptValue::Membership { .. } => {
+                return Err(WasiError::NoProtoOpt)
+            }
+        };
+        with_opt_name(opt, |level, name| {
+            check(unsafe { setsockopt(socket, level, name, bytes.as_ptr(), len) })
+        })
+        .map(drop)
+    }
+    fn get_opt(fd: i32, opt: SockOpt) -> WasiResult<OptValue> {
+        let socket = libc_socket(fd)?;
+        let mut bytes = [0u8; OPT_VALUE_MAX];
+        with_opt_name(opt, |level, name| {
+            let mut len = OPT_VALUE_MAX as u32;
+            check(unsafe { getsockopt(socket, level, name, bytes.as_mut_ptr(), &mut len) })
+        })?;
+        let int = i32::from_le_bytes(bytes[..4].try_into().unwrap());
+        let long = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        match opt.blank() {
+            OptValue::Bool(_) => Ok(OptValue::Bool(int != 0)),
+            OptValue::Size(_) => Ok(OptValue::Size(int as u32)),
+            OptValue::Ttl(_) => Ok(OptValue::Ttl(int as u8)),
+            OptValue::Timeout(_) => Ok(OptValue::Timeout(long(0) * MICROS_PER_SEC + long(8))),
+            OptValue::Linger { .. } | OptValue::Membership { .. } => Err(WasiError::NoProtoOpt),
+        }
     }
 }
 
