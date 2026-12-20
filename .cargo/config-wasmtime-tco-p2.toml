@@ -1,5 +1,5 @@
 [target.wasm32-wasip2]
-runner = ["wasmtime", "-S", "inherit-network=y", "-S", "allow-ip-name-lookup=y", "--dir", ".", "--dir", "tests/testdir"]
+runner = ["wasmtime", "-S", "cli-exit-with-code=y", "-S", "inherit-network=y", "-S", "allow-ip-name-lookup=y", "--dir", ".", "--dir", "tests/testdir"]
 
 [build]
 target-dir = "target/wasmtime-tco-p2"
