@@ -3,11 +3,11 @@
 cfg_if::cfg_if! {
     if #[cfg(target_env = "p2")] {
         pub(crate) use super::socket::p2_host::{
-            fd_close, fd_fdstat_get, fd_fdstat_set_flags, fd_read, fd_write,
+            fd_close, fd_fdstat_get, fd_fdstat_set_flags, fd_read, fd_write, poll_oneoff,
         };
     } else {
         pub(crate) use super::host::{
-            fd_close, fd_fdstat_get, fd_fdstat_set_flags, fd_read, fd_write,
+            fd_close, fd_fdstat_get, fd_fdstat_set_flags, fd_read, fd_write, poll_oneoff,
         };
     }
 }

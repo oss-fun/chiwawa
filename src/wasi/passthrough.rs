@@ -527,7 +527,7 @@ impl PassthroughWasiImpl {
         nevents_ptr: Ptr,
     ) -> WasiResult<i32> {
         let errno = unsafe {
-            host::poll_oneoff(
+            host_fd::poll_oneoff(
                 host_ptr(memory, in_ptr),
                 host_ptr(memory, out_ptr),
                 nsubscriptions,

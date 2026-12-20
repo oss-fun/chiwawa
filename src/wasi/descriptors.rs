@@ -387,7 +387,7 @@ fn poll_oneoff(
     let mut events = vec![0u8; count * EVENT_SIZE];
     let mut nevents = 0u32;
     let errno = unsafe {
-        host::poll_oneoff(
+        host_fd::poll_oneoff(
             subscriptions.as_ptr(),
             events.as_mut_ptr(),
             nsubscriptions,

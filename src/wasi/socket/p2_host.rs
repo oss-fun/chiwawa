@@ -39,6 +39,21 @@ const EAI_SERVICE: i32 = -8;
 const EAI_MEMORY: i32 = -10;
 const EAI_SYSTEM: i32 = -11;
 
+const POLLIN: i16 = 0x1;
+const POLLOUT: i16 = 0x2;
+const POLLHUP: i16 = 0x2000;
+const POLLNVAL: i16 = 0x4000;
+
+const SUBSCRIPTION_SIZE: usize = 48;
+const EVENT_SIZE: usize = 32;
+const EVENTTYPE_CLOCK: u8 = 0;
+const EVENTTYPE_FD_READ: u8 = 1;
+const EVENTTYPE_FD_WRITE: u8 = 2;
+const SUBCLOCKFLAGS_ABSTIME: u16 = 1;
+const EVENTRWFLAGS_HANGUP: u16 = 1;
+const STDERR_FD: u32 = 2;
+const NANOS_PER_MILLI: u64 = 1_000_000;
+
 /// The longest option value is a `timeval`, which holds seconds and microseconds as two i64.
 const OPT_VALUE_MAX: usize = 16;
 const MICROS_PER_SEC: u64 = 1_000_000;
@@ -65,6 +80,7 @@ extern "C" {
         list: *mut *mut AddrInfo,
     ) -> i32;
     fn freeaddrinfo(list: *mut AddrInfo);
+    fn poll(fds: *mut PollFd, count: u32, timeout_millis: i32) -> i32;
     fn bind(fd: i32, addr: *const SockAddr, len: u32) -> i32;
     fn connect(fd: i32, addr: *const SockAddr, len: u32) -> i32;
     fn listen(fd: i32, backlog: i32) -> i32;
@@ -113,6 +129,23 @@ struct AddrInfo {
     addr: *const u8,
     canonname: *const c_char,
     next: *mut AddrInfo,
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+/// A wait is the way that `poll_oneoff` answers one subscription.
+enum Wait {
+    /// The timeout is in nanoseconds from the call.
+    Clock(u64),
+    /// The index names the `PollFd` that waits for the fd.
+    Poll(usize),
+    /// The event needs no wait, and the value is its errno.
+    Ready(u16),
 }
 
 const SOCKADDR_IN_SIZE: u32 = 16;
@@ -616,4 +649,132 @@ pub(crate) unsafe fn fd_fdstat_set_flags(fd: u32, flags: u32) -> u16 {
         _ => Err(WasiError::Inval),
     });
     errno(set.map(drop))
+}
+
+/// The timeout of a clock subscription in nanoseconds from the call, or the errno of its clock.
+unsafe fn relative_timeout(subscription: &[u8]) -> Result<u64, u16> {
+    let u64_at = |at: usize| u64::from_le_bytes(subscription[at..at + 8].try_into().unwrap());
+    let timeout = u64_at(24);
+    let flags = u16::from_le_bytes([subscription[40], subscription[41]]);
+    if flags & SUBCLOCKFLAGS_ABSTIME == 0 {
+        return Ok(timeout);
+    }
+    let clock_id = u32::from_le_bytes(subscription[16..20].try_into().unwrap());
+    let mut now = 0;
+    match host::clock_time_get(clock_id, 0, &mut now) {
+        0 => Ok(timeout.saturating_sub(now)),
+        errno => Err(errno),
+    }
+}
+
+/// How to wait for an fd: wasi-libc polls a socket and the stdio, and a file of the adapter is always ready.
+unsafe fn wait_for_fd(fd: u32, events: i16, fds: &mut Vec<PollFd>) -> Wait {
+    let libc_fd = match libc_number(fd as i32) {
+        Some(_) => libc_socket(fd as i32),
+        None if fd <= STDERR_FD => Ok(fd as i32),
+        None => {
+            let mut stat = [0u8; 24];
+            return Wait::Ready(host::fd_fdstat_get(fd, stat.as_mut_ptr()));
+        }
+    };
+    match libc_fd {
+        Ok(fd) => {
+            fds.push(PollFd {
+                fd,
+                events,
+                revents: 0,
+            });
+            Wait::Poll(fds.len() - 1)
+        }
+        Err(e) => Wait::Ready(e.to_errno() as u16),
+    }
+}
+
+/// A call with no socket goes to the adapter, and a call with a socket becomes one `poll` of wasi-libc.
+///
+/// # Safety
+/// `in_ptr` must point to `nsubscriptions` subscriptions, `out_ptr` must be valid for a write of as many events, and `nevents` for a write at any alignment.
+pub(crate) unsafe fn poll_oneoff(
+    in_ptr: *const u8,
+    out_ptr: *mut u8,
+    nsubscriptions: u32,
+    nevents: *mut u32,
+) -> u16 {
+    let subscriptions =
+        std::slice::from_raw_parts(in_ptr, nsubscriptions as usize * SUBSCRIPTION_SIZE);
+    let tag = |subscription: &[u8]| subscription[8];
+    let fd = |subscription: &[u8]| u32::from_le_bytes(subscription[16..20].try_into().unwrap());
+    let names_socket = |subscription: &[u8]| {
+        matches!(tag(subscription), EVENTTYPE_FD_READ | EVENTTYPE_FD_WRITE)
+            && libc_number(fd(subscription) as i32).is_some()
+    };
+    if !subscriptions
+        .chunks_exact(SUBSCRIPTION_SIZE)
+        .any(names_socket)
+    {
+        return host::poll_oneoff(in_ptr, out_ptr, nsubscriptions, nevents);
+    }
+
+    let mut fds = Vec::new();
+    let mut waits = Vec::new();
+    for subscription in subscriptions.chunks_exact(SUBSCRIPTION_SIZE) {
+        waits.push(match tag(subscription) {
+            EVENTTYPE_CLOCK => match relative_timeout(subscription) {
+                Ok(nanos) => Wait::Clock(nanos),
+                Err(errno) => Wait::Ready(errno),
+            },
+            EVENTTYPE_FD_READ => wait_for_fd(fd(subscription), POLLIN, &mut fds),
+            EVENTTYPE_FD_WRITE => wait_for_fd(fd(subscription), POLLOUT, &mut fds),
+            _ => Wait::Ready(WasiError::Inval.to_errno() as u16),
+        });
+    }
+
+    let shortest = waits.iter().filter_map(|wait| match wait {
+        Wait::Clock(nanos) => Some(*nanos),
+        _ => None,
+    });
+    let timeout_millis = match shortest.min() {
+        _ if waits.iter().any(|wait| matches!(wait, Wait::Ready(_))) => Some(0),
+        Some(nanos) => Some(nanos.div_ceil(NANOS_PER_MILLI)),
+        None => None,
+    };
+    let timeout = timeout_millis.map_or(-1, |millis| millis.min(i32::MAX as u64) as i32);
+    if let Err(e) = check(poll(fds.as_mut_ptr(), fds.len() as u32, timeout)) {
+        return e.to_errno() as u16;
+    }
+    let no_fd_is_ready = fds.iter().all(|fd| fd.revents == 0)
+        && !waits.iter().any(|wait| matches!(wait, Wait::Ready(_)));
+
+    let mut count = 0;
+    for (subscription, wait) in subscriptions.chunks_exact(SUBSCRIPTION_SIZE).zip(&waits) {
+        let (errno, hangup) = match *wait {
+            Wait::Ready(errno) => (errno, false),
+            Wait::Clock(nanos)
+                if no_fd_is_ready
+                    && timeout_millis
+                        .is_some_and(|millis| nanos <= millis.saturating_mul(NANOS_PER_MILLI)) =>
+            {
+                (0, false)
+            }
+            Wait::Poll(index) if fds[index].revents & POLLNVAL != 0 => {
+                (WasiError::BadF.to_errno() as u16, false)
+            }
+            Wait::Poll(index) if fds[index].revents != 0 => (0, fds[index].revents & POLLHUP != 0),
+            _ => continue,
+        };
+        let mut event = [0u8; EVENT_SIZE];
+        event[..8].copy_from_slice(&subscription[..8]);
+        event[8..10].copy_from_slice(&errno.to_le_bytes());
+        event[10] = tag(subscription);
+        if tag(subscription) == EVENTTYPE_FD_READ && errno == 0 {
+            event[16..24].copy_from_slice(&1u64.to_le_bytes());
+        }
+        event[24..26].copy_from_slice(&(hangup as u16 * EVENTRWFLAGS_HANGUP).to_le_bytes());
+        out_ptr
+            .add(count * EVENT_SIZE)
+            .copy_from_nonoverlapping(event.as_ptr(), EVENT_SIZE);
+        count += 1;
+    }
+    nevents.write_unaligned(count as u32);
+    0
 }
