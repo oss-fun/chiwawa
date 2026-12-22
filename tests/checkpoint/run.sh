@@ -7,10 +7,14 @@
 # The restore runs with `--hook after-restore`, and the hook must print MARKER one time, before the first restored number.
 #
 # Environment:
-#   CHIWAWA        path to chiwawa.wasm       (default: the tco-threads build)
-#   RUNTIME        host runtime command       (default: wasmtime with threads enabled)
-#   TIMEOUT        seconds per run            (default: 60)
-#   TRIGGER_AFTER  seconds before the trigger (default: 1)
+#   CHIWAWA          path to chiwawa.wasm                (default: the tco-threads build)
+#   RUNTIME          host runtime command                (default: wasmtime with threads enabled)
+#   RESTORE_CHIWAWA  path to the chiwawa.wasm that restores (default: CHIWAWA)
+#   RESTORE_RUNTIME  host runtime command of the restore (default: RUNTIME)
+#   TIMEOUT          seconds per run                     (default: 60)
+#   TRIGGER_AFTER    seconds before the trigger          (default: 1)
+#   SKIP_INPUT_WAIT  1 leaves out `wait_input.wat`       (default: 0)
+#   SOCKETS          1 adds `socket_count.wat`, which needs a build and a host runtime with sockets (default: 0)
 
 set -u
 
@@ -21,6 +25,7 @@ RUNTIME=${RUNTIME:-"wasmtime run -S threads=y"}
 TIMEOUT=${TIMEOUT:-60}
 TRIGGER_AFTER=${TRIGGER_AFTER:-1}
 SKIP_INPUT_WAIT=${SKIP_INPUT_WAIT:-0}
+SOCKETS=${SOCKETS:-0}
 # The last number `count_up.wat` prints.
 COUNT=2000
 # The line that the after-restore hook of `count_up.wat` prints.
@@ -39,6 +44,13 @@ done
     exit 1
 }
 CHIWAWA=$(cd "$(dirname "$CHIWAWA")" && pwd)/$(basename "$CHIWAWA")
+RESTORE_RUNTIME=${RESTORE_RUNTIME:-$RUNTIME}
+RESTORE_CHIWAWA=${RESTORE_CHIWAWA:-$CHIWAWA}
+[ -f "$RESTORE_CHIWAWA" ] || {
+    echo "error: $RESTORE_CHIWAWA not found" >&2
+    exit 1
+}
+RESTORE_CHIWAWA=$(cd "$(dirname "$RESTORE_CHIWAWA")" && pwd)/$(basename "$RESTORE_CHIWAWA")
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -46,6 +58,7 @@ trap 'rm -rf "$WORK"' EXIT
 wat2wasm "$DIR/count_up.wat" -o "$WORK/count_up.wasm" || exit 1
 wat2wasm "$DIR/wait_input.wat" -o "$WORK/wait_input.wasm" || exit 1
 wat2wasm "$DIR/file_count.wat" -o "$WORK/file_count.wasm" || exit 1
+wat2wasm "$DIR/socket_count.wat" -o "$WORK/socket_count.wasm" || exit 1
 
 # The trigger file and checkpoint.bin are created in the current directory, which `--dir .` makes visible to chiwawa.
 cd "$WORK" || exit 1
@@ -65,6 +78,13 @@ run() {
     timeout "$TIMEOUT" $RUNTIME --dir . "$CHIWAWA" "$guest" "$@"
 }
 
+# shellcheck disable=SC2086
+restore() {
+    guest=$1
+    shift
+    timeout "$TIMEOUT" $RESTORE_RUNTIME --dir . "$RESTORE_CHIWAWA" "$guest" --restore checkpoint.bin "$@"
+}
+
 # 1. Run with --cr and create the trigger file partway through.
 run count_up.wasm --cr >before.txt 2>&1 </dev/null &
 sleep "$TRIGGER_AFTER"
@@ -76,7 +96,7 @@ grep -q '^Execution stopped for checkpoint\.$' before.txt \
 [ -f checkpoint.bin ] || fail "checkpoint.bin was not written"
 
 # 2. Restore with the after-restore hook and run to completion.
-run count_up.wasm --restore checkpoint.bin --hook after-restore >after.txt 2>&1 </dev/null || fail "restored run exited with $?"
+restore count_up.wasm --hook after-restore >after.txt 2>&1 </dev/null || fail "restored run exited with $?"
 
 # 3. Keep only the guest's numbers; chiwawa's own status lines are dropped.
 grep -E '^[0-9]+$' before.txt >before_numbers.txt
@@ -117,14 +137,14 @@ before=$(wc -l <count.txt)
 [ "$before" -lt "$COUNT" ] || fail "the checkpoint landed after file_count wrote its last line"
 
 # `file_count.wat` has no hook export, so a restore with `--hook after-restore` must stop before the guest runs.
-run file_count.wasm --restore checkpoint.bin --hook after-restore >after.txt 2>&1 </dev/null \
+restore file_count.wasm --hook after-restore >after.txt 2>&1 </dev/null \
     && fail "the restore of file_count with --hook after-restore did not fail"
 grep -q chiwawa_after_restore after.txt || fail "the hook error does not name the export chiwawa_after_restore"
 [ "$(wc -l <count.txt)" -eq "$before" ] || fail "file_count resumed although it has no hook export"
 
 echo "ok   file_count: the restore with --hook after-restore stopped, because the guest has no hook export"
 
-run file_count.wasm --restore checkpoint.bin >after.txt 2>&1 </dev/null \
+restore file_count.wasm >after.txt 2>&1 </dev/null \
     || fail "restored run of file_count exited with $?"
 
 seq 1 "$COUNT" | diff - count.txt >diff.txt || {
@@ -133,6 +153,32 @@ seq 1 "$COUNT" | diff - count.txt >diff.txt || {
 }
 
 echo "ok   file_count: $before lines in count.txt, then the checkpoint, then $((COUNT - before)) more"
+
+if [ "$SOCKETS" = 1 ]; then
+    rm -f checkpoint.bin before.txt after.txt
+    run socket_count.wasm --cr >before.txt 2>&1 </dev/null &
+    sleep "$TRIGGER_AFTER"
+    touch checkpoint.trigger
+    wait $! || fail "checkpointed run of socket_count exited with $?"
+
+    grep -q '^Execution stopped for checkpoint\.$' before.txt \
+        || fail "socket_count did not stop for the checkpoint"
+    [ -f checkpoint.bin ] || fail "checkpoint.bin was not written for socket_count"
+
+    restore socket_count.wasm >after.txt 2>&1 </dev/null || fail "restored run of socket_count exited with $?"
+
+    before=$(grep -cE '^[0-9]+$' before.txt)
+    [ "$before" -gt 0 ] || fail "the checkpoint landed before socket_count printed its first line"
+    [ "$before" -lt "$COUNT" ] || fail "the checkpoint landed after socket_count printed its last line"
+    cat before.txt after.txt | grep -E '^[0-9]+$' >actual.txt
+    seq 1 "$COUNT" | diff - actual.txt >diff.txt || {
+        head -n 10 diff.txt
+        fail "the numbers of socket_count before and after the checkpoint are not 1 to $COUNT"
+    }
+    grep -qx 'socket restored' after.txt || fail "a socket of socket_count did not pass its check after the restore"
+
+    echo "ok   socket_count: $before lines, then the checkpoint, then the restored sockets passed their checks"
+fi
 
 [ "$SKIP_INPUT_WAIT" = 1 ] && exit 0
 
@@ -149,7 +195,7 @@ grep -q '^Execution stopped for checkpoint\.$' before.txt \
     || fail "wait_input did not stop for the checkpoint"
 [ -f checkpoint.bin ] || fail "checkpoint.bin was not written for wait_input"
 
-printf 7 | run wait_input.wasm --restore checkpoint.bin >after.txt 2>&1 \
+printf 7 | restore wait_input.wasm >after.txt 2>&1 \
     || fail "restored run of wait_input exited with $?"
 
 [ "$(grep -E '^[0-9]+$' before.txt | paste -sd ' ' -)" = 1 ] \
