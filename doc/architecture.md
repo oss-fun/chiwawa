@@ -82,6 +82,11 @@ Chiwawa implements WASI Preview 1 as a passthrough.
 It imports the functions of `wasi_snapshot_preview1` and sends each system call of the guest to the host.
 Thus Chiwawa is compatible with all hosts that implement WASI.
 
+A `wasm32-wasip2` build imports the same functions.
+In that build, the Preview 1 adapter changes each call into WASI Preview 2 calls of the host.
+The adapter has no sockets, and thus Chiwawa sends the socket calls to wasi-libc.
+See [sockets.md](sockets.md#wasmtime-and-the-wasm32-wasip2-build).
+
 ## References
 
 - [WebAssembly Core Specification](https://webassembly.github.io/spec/core/)

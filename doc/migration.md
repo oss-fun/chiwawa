@@ -122,6 +122,35 @@ It makes the system call only one time for each `CHECKPOINT_POLL_MASK + 1` (= 10
 This limit keeps the hot dispatcher path short.
 The time before the checkpoint starts is a maximum of 1024 instructions.
 
+### Polling-based (wasm32-wasip2)
+
+A component has no threads.
+Thus this build uses the trigger check of the dispatcher, the same as the `wasm32-wasip1` build.
+It also finds the trigger while the guest waits for input.
+
+With `--cr`, Chiwawa does each wait for input with `poll` of wasi-libc, with a timeout of 100 ms.
+After each timeout, Chiwawa looks for the trigger file.
+If the file is not there, Chiwawa calls `poll` again.
+If the file is there, the WASI call returns `EINTR` to `Runtime::run`.
+`Runtime::run` removes the trigger file and writes the checkpoint.
+The guest does not receive that `EINTR`.
+
+Before the call, `Runtime::run` moves the saved `ip` of the frame back to the call instruction.
+Thus the restore runs the call again, and a timeout starts again from zero.
+The time before the checkpoint starts is a maximum of 100 ms.
+
+This procedure applies to these calls:
+
+- `fd_read` on stdin
+- `sock_accept`, and the accept calls of the socket extensions
+- `sock_recv`, `fd_read` on a socket, and the receive calls of the socket extensions
+- `poll_oneoff`
+
+During these waits, Chiwawa measures the receive timeout of a socket (SO_RCVTIMEO), and the call returns `EAGAIN` at the timeout.
+With `--cr`, each `poll_oneoff` call goes to `poll` of wasi-libc, also when no subscription has a socket.
+Without `--cr`, each wait is one call without a time limit from Chiwawa.
+See [sockets.md](sockets.md#wasmtime-and-the-wasm32-wasip2-build) for this build.
+
 ## How Each Thread Stops
 
 Each thread must stop at an instruction boundary, from one of three states:
@@ -183,8 +212,10 @@ Limits:
 - This procedure does not apply to a call that sends output (`fd_write`, `sock_send`).
   Such a call can complete during the write of the file, and then it runs a second time after the restore.
   The checkpoint waits until such a call returns.
-- The polling-based build has no monitor thread.
+- The polling-based `wasm32-wasip1` build has no monitor thread.
   Its one thread finds the trigger only after the call returns.
+- The `wasm32-wasip2` build uses a different procedure.
+  See [Polling-based (wasm32-wasip2)](#polling-based-wasm32-wasip2).
 
 ## Files and Sockets
 
@@ -257,7 +288,8 @@ Before the first restore, this is true for all numbers.
 - The preopened directories must have the same fd numbers in the two processes.
 
 The socket record uses the shared representation.
-Thus a checkpoint from one socket host restores on the other.
+Thus a checkpoint from one socket host restores on a different socket host.
+The socket hosts are WAMR, WasmEdge, and wasmtime with the `wasm32-wasip2` build.
 
 ## Runtime Neutrality
 
