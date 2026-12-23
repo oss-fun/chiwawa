@@ -14,7 +14,8 @@
 #   TIMEOUT          seconds per run                     (default: 60)
 #   TRIGGER_AFTER    seconds before the trigger          (default: 1)
 #   SKIP_INPUT_WAIT  1 leaves out `wait_input.wat`       (default: 0)
-#   SOCKETS          1 adds `socket_count.wat`, which needs a build and a host runtime with sockets (default: 0)
+#   SOCKETS          1 adds `socket_count.wat` and `wait_socket.wat`, which need a build and a host runtime with sockets (default: 0)
+#                    `wait_socket.wat` also needs SKIP_INPUT_WAIT=0
 
 set -u
 
@@ -59,6 +60,7 @@ wat2wasm "$DIR/count_up.wat" -o "$WORK/count_up.wasm" || exit 1
 wat2wasm "$DIR/wait_input.wat" -o "$WORK/wait_input.wasm" || exit 1
 wat2wasm "$DIR/file_count.wat" -o "$WORK/file_count.wasm" || exit 1
 wat2wasm "$DIR/socket_count.wat" -o "$WORK/socket_count.wasm" || exit 1
+wat2wasm "$DIR/wait_socket.wat" -o "$WORK/wait_socket.wasm" || exit 1
 
 # The trigger file and checkpoint.bin are created in the current directory, which `--dir .` makes visible to chiwawa.
 cd "$WORK" || exit 1
@@ -204,3 +206,28 @@ printf 7 | restore wait_input.wasm >after.txt 2>&1 \
     || fail "the restored wait_input did not print exactly the byte it was sent"
 
 echo "ok   wait_input: 1, then the checkpoint during the read, then the byte sent after the restore"
+
+[ "$SOCKETS" = 1 ] || exit 0
+
+# `wait_socket.wat` prints a number and then waits, three times.
+# Each run must print only the next number and stop for a checkpoint in that wait.
+rm -f checkpoint.bin before.txt after.txt
+run wait_socket.wasm --cr >before.txt 2>&1 </dev/null &
+for number in 1 2 3; do
+    sleep "$TRIGGER_AFTER"
+    touch checkpoint.trigger
+    wait $! || fail "run $number of wait_socket exited with $?"
+    grep -q '^Execution stopped for checkpoint\.$' before.txt \
+        || fail "wait_socket did not stop for the checkpoint in wait $number"
+    [ "$(grep -E '^[0-9]+$' before.txt | paste -sd ' ' -)" = "$number" ] \
+        || fail "wait_socket did not print exactly $number before the checkpoint in wait $number"
+    [ "$number" = 3 ] && break
+    restore wait_socket.wasm --hook after-restore --cr >before.txt 2>&1 </dev/null &
+done
+
+restore wait_socket.wasm --hook after-restore >after.txt 2>&1 </dev/null \
+    || fail "the last restored run of wait_socket exited with $?"
+[ "$(grep -E '^[0-9]+$' after.txt | paste -sd ' ' -)" = 4 ] \
+    || fail "the restored wait_socket did not print exactly 4 after the receive"
+
+echo "ok   wait_socket: a checkpoint during an accept, a poll_oneoff, and a receive, and each wait returned after its restore"

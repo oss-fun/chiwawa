@@ -122,10 +122,12 @@ mod tests {
 
     struct Guest {
         inst: Rc<ModuleInst>,
+        /// The guest runs with checkpoints enabled, which changes how the host waits for input.
+        checkpoints: bool,
     }
 
     impl Guest {
-        fn load(test: &str) -> Self {
+        fn load(test: &str, checkpoints: bool) -> Self {
             let staged = format!("tests/{test}.wasm");
             std::fs::write(&staged, wat::parse_str(GUEST).expect("assemble the guest"))
                 .expect("stage the guest");
@@ -136,7 +138,7 @@ mod tests {
 
             let imports: ImportObjects = FxHashMap::default();
             let inst = ModuleInst::new(&module, imports, Vec::new()).unwrap();
-            Self { inst }
+            Self { inst, checkpoints }
         }
 
         fn call(&self, name: &str, args: &[i32]) -> i32 {
@@ -146,7 +148,10 @@ mod tests {
                 Rc::clone(&self.inst),
                 &func_addr,
                 args,
-                RuntimeConfig::default(),
+                RuntimeConfig {
+                    enable_checkpoint: self.checkpoints,
+                    ..RuntimeConfig::default()
+                },
             )
             .unwrap();
             match runtime.run().unwrap().as_slice() {
@@ -285,7 +290,16 @@ mod tests {
 
     #[test]
     fn test_sock_poll_stream() {
-        let guest = Guest::load("wasi_sock_poll_stream");
+        poll_stream(false);
+    }
+
+    #[test]
+    fn test_sock_poll_stream_with_checkpoints() {
+        poll_stream(true);
+    }
+
+    fn poll_stream(checkpoints: bool) {
+        let guest = Guest::load("wasi_sock_poll_stream", checkpoints);
         for ip in LOOPBACKS {
             let (listener, addr) = guest.bound(ip, WAMR_STREAM);
             assert_eq!(guest.call("listen", &[listener]), 0);
@@ -324,7 +338,16 @@ mod tests {
 
     #[test]
     fn test_sock_poll_datagram() {
-        let guest = Guest::load("wasi_sock_poll_datagram");
+        poll_datagram(false);
+    }
+
+    #[test]
+    fn test_sock_poll_datagram_with_checkpoints() {
+        poll_datagram(true);
+    }
+
+    fn poll_datagram(checkpoints: bool) {
+        let guest = Guest::load("wasi_sock_poll_datagram", checkpoints);
         for ip in LOOPBACKS {
             let (receiver, addr) = guest.bound(ip, WAMR_DGRAM);
             let sender = guest.open(ip, WAMR_DGRAM);
@@ -342,7 +365,16 @@ mod tests {
 
     #[test]
     fn test_sock_poll_other_fds() {
-        let guest = Guest::load("wasi_sock_poll_other_fds");
+        poll_other_fds(false);
+    }
+
+    #[test]
+    fn test_sock_poll_other_fds_with_checkpoints() {
+        poll_other_fds(true);
+    }
+
+    fn poll_other_fds(checkpoints: bool) {
+        let guest = Guest::load("wasi_sock_poll_other_fds", checkpoints);
         let ip = LOOPBACKS[0];
         let (socket, _) = guest.bound(ip, WAMR_DGRAM);
         let bad_fd = |userdata| Event {

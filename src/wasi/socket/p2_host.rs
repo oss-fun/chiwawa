@@ -3,11 +3,13 @@
 //! wasi-libc and the adapter number their fds separately, so a wasi-libc fd gets a host number above every adapter fd.
 
 use super::{AddressFamily, Backend, OptValue, Resolved, SockOpt, SocketType};
+use crate::execution::migration;
 use crate::wasi::host;
 use crate::wasi::passthrough::WasiIovec;
 use crate::wasi::{WasiError, WasiResult};
 use std::ffi::{c_char, CString};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Instant;
 
 /// The host number of wasi-libc fd 0, which is above the highest fd that the adapter gives.
 const SOCKET_FDS: i32 = 1 << 16;
@@ -51,12 +53,15 @@ const EVENTTYPE_FD_READ: u8 = 1;
 const EVENTTYPE_FD_WRITE: u8 = 2;
 const SUBCLOCKFLAGS_ABSTIME: u16 = 1;
 const EVENTRWFLAGS_HANGUP: u16 = 1;
+const STDIN_FD: u32 = 0;
 const STDERR_FD: u32 = 2;
+const WAIT_SLICE_MILLIS: u64 = 100;
 const NANOS_PER_MILLI: u64 = 1_000_000;
 
 /// The longest option value is a `timeval`, which holds seconds and microseconds as two i64.
 const OPT_VALUE_MAX: usize = 16;
 const MICROS_PER_SEC: u64 = 1_000_000;
+const MICROS_PER_MILLI: u64 = 1000;
 const SOCK_NONBLOCK: i32 = 0x4000;
 const F_GETFL: i32 = 3;
 const F_SETFL: i32 = 4;
@@ -257,7 +262,60 @@ fn no_flags(flags: u32) -> WasiResult<()> {
     }
 }
 
+/// `poll` of wasi-libc, which with checkpoints enabled waits in slices and stops with `EINTR` at the checkpoint trigger.
+fn poll_fds(fds: &mut [PollFd], timeout_millis: Option<u64>) -> WasiResult<i32> {
+    let poll_for = |fds: &mut [PollFd], millis: i32| {
+        check(unsafe { poll(fds.as_mut_ptr(), fds.len() as u32, millis) })
+    };
+    if !migration::checkpoints_enabled() {
+        let millis = timeout_millis.map_or(-1, |millis| millis.min(i32::MAX as u64) as i32);
+        return poll_for(fds, millis);
+    }
+    let start = Instant::now();
+    loop {
+        let left =
+            timeout_millis.map(|millis| millis.saturating_sub(start.elapsed().as_millis() as u64));
+        let slice = left.map_or(WAIT_SLICE_MILLIS, |left| left.min(WAIT_SLICE_MILLIS));
+        let ready = poll_for(fds, slice as i32)?;
+        if ready != 0 || left.is_some_and(|left| left <= WAIT_SLICE_MILLIS) {
+            return Ok(ready);
+        }
+        if migration::trigger_exists() {
+            return Err(WasiError::Intr);
+        }
+    }
+}
+
+/// Waits in slices until a blocking fd of wasi-libc is readable, and gives `EAGAIN` when the timeout comes first.
+fn wait_readable(libc_fd: i32, timeout_millis: fn(i32) -> Option<u64>) -> WasiResult<()> {
+    if !migration::checkpoints_enabled() {
+        return Ok(());
+    }
+    let flags = unsafe { fcntl(libc_fd, F_GETFL) };
+    if flags >= 0 && flags & O_NONBLOCK != 0 {
+        return Ok(());
+    }
+    let mut fds = [PollFd {
+        fd: libc_fd,
+        events: POLLIN,
+        revents: 0,
+    }];
+    match poll_fds(&mut fds, timeout_millis(libc_fd))? {
+        0 => Err(WasiError::Again),
+        _ => Ok(()),
+    }
+}
+
+/// The receive timeout of a socket in milliseconds, or `None` for a socket that waits without a limit.
+fn receive_timeout(libc_fd: i32) -> Option<u64> {
+    match WasiLibc::get_opt(host_number(libc_fd), SockOpt::RecvTimeout) {
+        Ok(OptValue::Timeout(micros)) if micros != 0 => Some(micros.div_ceil(MICROS_PER_MILLI)),
+        _ => None,
+    }
+}
+
 fn receive(libc_fd: i32, iovs: &[WasiIovec], from: Option<&mut SockAddr>) -> WasiResult<u32> {
+    wait_readable(libc_fd, receive_timeout)?;
     let capacity = iovs.iter().map(|iov| iov.buf_len as usize).sum();
     let mut bytes = vec![0u8; capacity];
     let mut from_len = SOCKADDR_IN6_SIZE;
@@ -526,6 +584,7 @@ fn accept(fd: i32, fdflags: u32) -> WasiResult<i32> {
         FDFLAGS_NONBLOCK => SOCK_NONBLOCK,
         _ => return Err(WasiError::Inval),
     };
+    wait_readable(listener, |_| None)?;
     let (no_addr, no_len) = (std::ptr::null_mut(), std::ptr::null_mut());
     check(unsafe { accept4(listener, no_addr, no_len, flags) }).map(host_number)
 }
@@ -596,6 +655,11 @@ pub(crate) unsafe fn fd_read(
     nread: *mut u32,
 ) -> u16 {
     if libc_number(fd as i32).is_none() {
+        if fd == STDIN_FD {
+            if let Err(e) = wait_readable(fd as i32, |_| None) {
+                return e.to_errno() as u16;
+            }
+        }
         return host::fd_read(fd, iovs, iovs_len, nread);
     }
     let iovs = std::slice::from_raw_parts(iovs, iovs_len as usize);
@@ -690,7 +754,7 @@ unsafe fn wait_for_fd(fd: u32, events: i16, fds: &mut Vec<PollFd>) -> Wait {
     }
 }
 
-/// A call with no socket goes to the adapter, and a call with a socket becomes one `poll` of wasi-libc.
+/// A call with no socket goes to the adapter, and a call with a socket or with checkpoints enabled becomes a `poll` of wasi-libc.
 ///
 /// # Safety
 /// `in_ptr` must point to `nsubscriptions` subscriptions, `out_ptr` must be valid for a write of as many events, and `nevents` for a write at any alignment.
@@ -708,10 +772,12 @@ pub(crate) unsafe fn poll_oneoff(
         matches!(tag(subscription), EVENTTYPE_FD_READ | EVENTTYPE_FD_WRITE)
             && libc_number(fd(subscription) as i32).is_some()
     };
-    if !subscriptions
-        .chunks_exact(SUBSCRIPTION_SIZE)
-        .any(names_socket)
-    {
+    let for_libc = nsubscriptions != 0
+        && (migration::checkpoints_enabled()
+            || subscriptions
+                .chunks_exact(SUBSCRIPTION_SIZE)
+                .any(names_socket));
+    if !for_libc {
         return host::poll_oneoff(in_ptr, out_ptr, nsubscriptions, nevents);
     }
 
@@ -738,8 +804,7 @@ pub(crate) unsafe fn poll_oneoff(
         Some(nanos) => Some(nanos.div_ceil(NANOS_PER_MILLI)),
         None => None,
     };
-    let timeout = timeout_millis.map_or(-1, |millis| millis.min(i32::MAX as u64) as i32);
-    if let Err(e) = check(poll(fds.as_mut_ptr(), fds.len() as u32, timeout)) {
+    if let Err(e) = poll_fds(&mut fds, timeout_millis) {
         return e.to_errno() as u16;
     }
     let no_fd_is_ready = fds.iter().all(|fd| fd.revents == 0)

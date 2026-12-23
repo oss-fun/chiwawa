@@ -55,6 +55,24 @@ pub const CHECKPOINT_FILE: &str = "./checkpoint.bin";
 /// Input waiters are registered only while a monitor thread exists.
 static TRACK_INPUT_WAITS: AtomicBool = AtomicBool::new(false);
 
+static CHECKPOINTS_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn enable_checkpoints(enabled: bool) {
+    CHECKPOINTS_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn checkpoints_enabled() -> bool {
+    CHECKPOINTS_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn trigger_exists() -> bool {
+    Path::new(CHECKPOINT_TRIGGER_FILE).exists()
+}
+
+pub fn take_trigger() -> bool {
+    std::fs::remove_file(CHECKPOINT_TRIGGER_FILE).is_ok()
+}
+
 #[cfg(all(feature = "threads", target_env = "p2"))]
 compile_error!(
     "the `threads` feature does not work on wasm32-wasip2, because a component cannot have threads. \

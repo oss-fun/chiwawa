@@ -32,6 +32,7 @@ const GUEST: &str = r#"(module
   (import "wasi_snapshot_preview1" "sock_bind" (func $sock_bind (param i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "sock_connect" (func $sock_connect (param i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "sock_addr_local" (func $sock_addr_local (param i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "sock_set_recv_timeout" (func $sock_set_recv_timeout (param i32 i64) (result i32)))
   (import "wasi_snapshot_preview1" "sock_send_to" (func $send_to_wamr (param i32 i32 i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "sock_recv_from" (func $recv_from_wamr (param i32 i32 i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "sock_send_to" (func $send_to_wasmedge (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
@@ -73,6 +74,9 @@ const GUEST: &str = r#"(module
     (call $fd_fdstat_get (local.get $fd) (i32.const 32)))
   (func (export "set_flags") (param $fd i32) (param $flags i32) (result i32)
     (call $fd_fdstat_set_flags (local.get $fd) (local.get $flags)))
+  (func (export "set_recv_timeout") (param $fd i32) (param $millis i32) (result i32)
+    (call $sock_set_recv_timeout (local.get $fd)
+      (i64.mul (i64.extend_i32_u (local.get $millis)) (i64.const 1000))))
   (func (export "send") (param $fd i32) (param $first i32) (param $second i32) (result i32)
     (call $set_buffers (local.get $first) (local.get $second))
     (call $result_or_errno
@@ -146,10 +150,12 @@ mod tests {
 
     struct Guest {
         inst: Rc<ModuleInst>,
+        /// The guest runs with checkpoints enabled, which changes how the host waits for input.
+        checkpoints: bool,
     }
 
     impl Guest {
-        fn load(test: &str) -> Self {
+        fn load(test: &str, checkpoints: bool) -> Self {
             let staged = format!("tests/{test}.wasm");
             std::fs::write(&staged, wat::parse_str(GUEST).expect("assemble the guest"))
                 .expect("stage the guest");
@@ -160,7 +166,7 @@ mod tests {
 
             let imports: ImportObjects = FxHashMap::default();
             let inst = ModuleInst::new(&module, imports, Vec::new()).unwrap();
-            Self { inst }
+            Self { inst, checkpoints }
         }
 
         fn call(&self, name: &str, args: &[i32]) -> i32 {
@@ -170,7 +176,10 @@ mod tests {
                 Rc::clone(&self.inst),
                 &func_addr,
                 args,
-                RuntimeConfig::default(),
+                RuntimeConfig {
+                    enable_checkpoint: self.checkpoints,
+                    ..RuntimeConfig::default()
+                },
             )
             .unwrap();
             match runtime.run().unwrap().as_slice() {
@@ -337,7 +346,16 @@ mod tests {
 
     #[test]
     fn test_sock_send_stream() {
-        let guest = Guest::load("wasi_sock_send_stream");
+        send_stream(false);
+    }
+
+    #[test]
+    fn test_sock_send_stream_with_checkpoints() {
+        send_stream(true);
+    }
+
+    fn send_stream(checkpoints: bool) {
+        let guest = Guest::load("wasi_sock_send_stream", checkpoints);
         let message = b"hello, world";
         for ip in LOOPBACKS {
             let [listener, client, accepted] = guest.stream_pair(ip);
@@ -357,7 +375,16 @@ mod tests {
 
     #[test]
     fn test_sock_send_datagram() {
-        let guest = Guest::load("wasi_sock_send_datagram");
+        send_datagram(false);
+    }
+
+    #[test]
+    fn test_sock_send_datagram_with_checkpoints() {
+        send_datagram(true);
+    }
+
+    fn send_datagram(checkpoints: bool) {
+        let guest = Guest::load("wasi_sock_send_datagram", checkpoints);
         let message = b"datagram";
         for ip in LOOPBACKS {
             let (receiver, addr) = guest.bound(ip, WAMR_DGRAM);
@@ -390,7 +417,16 @@ mod tests {
 
     #[test]
     fn test_sock_send_nonblocking() {
-        let guest = Guest::load("wasi_sock_send_nonblocking");
+        send_nonblocking(false);
+    }
+
+    #[test]
+    fn test_sock_send_nonblocking_with_checkpoints() {
+        send_nonblocking(true);
+    }
+
+    fn send_nonblocking(checkpoints: bool) {
+        let guest = Guest::load("wasi_sock_send_nonblocking", checkpoints);
         for ip in LOOPBACKS {
             let [listener, client, accepted] = guest.stream_pair(ip);
             assert_eq!(guest.fdstat(accepted), (FILETYPE_SOCKET_STREAM, 0));
@@ -416,8 +452,39 @@ mod tests {
     }
 
     #[test]
+    fn test_sock_send_timeout() {
+        send_timeout(false);
+    }
+
+    #[test]
+    fn test_sock_send_timeout_with_checkpoints() {
+        send_timeout(true);
+    }
+
+    fn send_timeout(checkpoints: bool) {
+        let guest = Guest::load("wasi_sock_send_timeout", checkpoints);
+        let [listener, client, accepted] = guest.stream_pair(LOOPBACKS[0]);
+        assert_eq!(guest.call("set_recv_timeout", &[accepted, 50]), 0);
+        for recv in ["recv", "read", "recv_from_wamr", "recv_from_wasmedge"] {
+            assert_eq!(guest.call(recv, &[accepted, 64, 0]), -EAGAIN, "{recv}");
+        }
+        assert_eq!(guest.send("send", client, b"late", b""), 4);
+        assert_eq!(guest.recv("recv", accepted, 64, 0), halves(b"late", 4));
+        guest.close(&[listener, client, accepted]);
+    }
+
+    #[test]
     fn test_sock_send_shutdown() {
-        let guest = Guest::load("wasi_sock_send_shutdown");
+        send_shutdown(false);
+    }
+
+    #[test]
+    fn test_sock_send_shutdown_with_checkpoints() {
+        send_shutdown(true);
+    }
+
+    fn send_shutdown(checkpoints: bool) {
+        let guest = Guest::load("wasi_sock_send_shutdown", checkpoints);
         for ip in LOOPBACKS {
             let [listener, client, accepted] = guest.stream_pair(ip);
             assert_eq!(guest.send("send", client, b"last", b""), 4);

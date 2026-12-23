@@ -276,6 +276,8 @@ impl Runtime {
             }
         }
 
+        migration::enable_checkpoints(self.enable_checkpoint);
+
         if let Some(frame_stack) = self.stacks.activation_frame_stack.first_mut() {
             frame_stack.enable_checkpoint = self.enable_checkpoint;
         }
@@ -341,6 +343,16 @@ impl Runtime {
                             let wasi_result = self.call_wasi_function(&wasi_func_type, &params);
                             if waits_for_input && !migration::leave_input_wait(self) {
                                 return Err(RuntimeError::CheckpointRequested);
+                            }
+                            let interrupted = match &wasi_result {
+                                Ok(Some(Val::Num(Num::I32(errno)))) => {
+                                    *errno == WasiError::Intr.to_errno()
+                                }
+                                Ok(_) => false,
+                                Err(e) => matches!(e, WasiError::Intr),
+                            };
+                            if waits_for_input && interrupted && migration::take_trigger() {
+                                return Err(self.take_checkpoint());
                             }
                             match wasi_result {
                                 Ok(result) => {

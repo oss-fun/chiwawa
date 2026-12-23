@@ -22,7 +22,7 @@
   (global $port (mut i32) (i32.const 0))
   (global $position (mut i32) (i32.const 0))
 
-  ;; Memory layout: 0..8 iovec, 8..12 bytes written, 16..48 digit buffer, 64..80 the last line.
+  ;; The iovec of a printed line is at 0..8, its count of bytes written at 8..12, the digit buffer at 16..48, and the last line at 64..80.
   ;; 128..152 holds a socket address: the IPv4 address is at 132, and the port is at 136.
   ;; 160, 164, and 168 hold the fds of the listener or datagram socket, the client, and the accepted socket.
   ;; 176..184 is the iovec of the byte to send at 192, and 200..208 is the iovec of the received byte at 208.
