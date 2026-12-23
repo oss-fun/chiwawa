@@ -16,7 +16,7 @@ Read the relevant document before changing a subsystem. Do not copy its contents
 - `doc/architecture.md`: overview, execution flow, module structure.
 - `doc/interpreter.md`, `doc/tco.md`, `doc/registers.md`, `doc/folding.md`: the threaded-code interpreter and the two dispatchers.
 - `doc/migration.md`: checkpoint/restore and what a checkpoint captures.
-- `doc/component.md`, `doc/sockets.md`: Component Model and socket extensions.
+- `doc/component.md`, `doc/sockets.md`: Component Model, socket extensions, and the `wasm32-wasip2` build.
 - `tests/README.md`: test sources.
 
 If code and a document disagree, the code is right. Fix the document in the same change.
@@ -33,6 +33,9 @@ CI (`.github/workflows/test.yaml`) runs:
 cargo build-tco
 ./tests/proposals/fetch.sh
 cargo test-wasmtime-tco                 # one test: cargo test-wasmtime-tco <test-name>
+cargo build-tco-p2
+cargo test-wasmtime-tco-p2
+cargo test-wasmtime-legacy-p2
 ./tests/component-cli/run.sh            # run a component from the CLI, compare the printed results
 ./tests/wasi-threads/fetch.sh
 cargo build-tco-threads && ./tests/wasi-threads/run.sh
@@ -40,7 +43,8 @@ cargo build-tco-threads && ./tests/wasi-threads/run.sh
 cargo fmt --all --check
 ```
 
-CI covers only the tco + threads + wasmtime combination.
+On wasm32-wasip1, CI covers only the tco + threads + wasmtime combination.
+On wasm32-wasip2, CI covers tco and legacy on wasmtime.
 Run the following yourself when a change can affect them, because CI will not catch a break there:
 
 ```bash
@@ -51,6 +55,8 @@ cargo build-tco --features call_graph
 cargo build-tco --features socket-wamr
 cargo build-tco --features socket-wasmedge
 ```
+
+CI also does not run the checkpoint script on wasm32-wasip2; see the checkpoint/restore check below.
 
 ## Definition of done
 
@@ -72,12 +78,16 @@ CI runs it on the tco-threads build only, so run the polling-based trigger yours
 ```bash
 cargo build-tco-threads && ./tests/checkpoint/run.sh
 cargo build-legacy && CHIWAWA=target/legacy/wasm32-wasip1/release/chiwawa.wasm RUNTIME="wasmtime run" SKIP_INPUT_WAIT=1 ./tests/checkpoint/run.sh
+cargo build-tco-p2 && CHIWAWA=target/tco/wasm32-wasip2/release/chiwawa.wasm RUNTIME="wasmtime run -S inherit-network=y -S allow-ip-name-lookup=y -S cli-exit-with-code=y" SOCKETS=1 ./tests/checkpoint/run.sh
 ```
 
 The script prints how many lines came before the checkpoint; it fails if that is zero or all of them.
 It then runs `wait_input.wat`, which is checkpointed during a read from stdin.
 That guest receives its input only after the restore.
-`SKIP_INPUT_WAIT=1` leaves that case out, because the polling-based build cannot checkpoint during a host call.
+`SKIP_INPUT_WAIT=1` leaves that case out, because the polling-based wasm32-wasip1 build cannot checkpoint during a host call.
+`SOCKETS=1` adds `socket_count.wat`, which must find its sockets restored, and `wait_socket.wat`, which is checkpointed during an accept, a poll, and a receive.
+Those two need a build and a host runtime with sockets, for example the wasm32-wasip2 build on wasmtime.
+`RESTORE_CHIWAWA` and `RESTORE_RUNTIME` restore with a different build or host runtime than the one that took the checkpoint.
 The test covers one thread; a multi-thread checkpoint has no automated test.
 
 ## Invariants
@@ -87,9 +97,11 @@ These are not obvious from file names. Keep them when editing.
 - **Two dispatchers.** `src/execution/dispatch.rs` selects `dispatch_loop.rs` or `dispatch_tco.rs` by the `tco` feature. Every handler in `handlers.rs` runs under both; the `advance!` macro is where they differ. All handlers share one signature (`ir.rs`), which `return_call_indirect` requires under `tco`.
 - **Instrumentation hooks the loop dispatcher only.** `stats` and `trace` are collected only without `tco`; under `tco` the flags are ignored with a warning, because there is no central loop to hook. `call_graph` works under both.
 - **`Shared<T>`** (`src/shared.rs`) is `Arc` with the `threads` feature and `Rc` without it. Code must compile both ways.
-- **WASI is passthrough only.** WASI functions delegate to wasi-libc. There is no in-runtime WASI implementation. Do not add one.
+- **WASI is passthrough only.** WASI functions delegate to the functions of the host, which `src/wasi/host.rs` imports. There is no in-runtime WASI implementation. Do not add one.
+  On wasm32-wasip2 the Preview 1 adapter has no socket functions, so `src/wasi/socket/p2_host.rs` converts each socket call, and a `poll_oneoff` that names a socket, into a call of wasi-libc; it keeps no socket state of its own.
 - **WASI failures are errno, never traps.** A WASI function returns `WasiResult`; `src/execution/runtime.rs` converts an `Err` into the guest's errno in one place. Do not convert or trap anywhere else.
 - **Socket extensions.** Each lives in `src/wasi/socket/<host>/`: `layout.rs` (numbers and structs), `guest.rs` (calls from a guest built against that extension), `host.rs` (calls into that host, compiled only under its feature).
+  `p1_host.rs` and `p2_host.rs` hold the standard `sock_*` calls for each target, and `p2_host.rs` is also the host of the extensions on wasm32-wasip2.
 - **Call graph nodes follow FuncIdx order:** imports first, then locally defined functions.
 
 ## Comments

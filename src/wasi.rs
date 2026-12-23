@@ -1,9 +1,4 @@
-//! WASI Preview 1 implementation using passthrough to host wasi-libc.
-//!
-//! Chiwawa implements WASI by delegating system calls to the host's wasi-libc
-//! implementation rather than implementing them directly. This passthrough
-//! approach avoids duplicating WASI implementation logic and ensures
-//! compatibility with any WASI-compliant host runtime.
+//! Chiwawa forwards the WASI Preview 1 calls of the guest to the host.
 //!
 //! ## Architecture
 //!
@@ -14,7 +9,7 @@
 //! Chiwawa WASI (passthrough.rs)
 //!       |
 //!       v
-//! Host wasi-libc
+//! Host runtime (the imports in host.rs)
 //!       |
 //!       v
 //! Host OS (actual write)
@@ -22,15 +17,17 @@
 //!
 //! ## Module Organization
 //!
-//! - [`passthrough`]: WASI function implementations delegating to wasi-libc
-//! - [`socket`]: the socket extensions of WAMR and WasmEdge
-//! - [`threads`]: wasi-threads `thread-spawn`, which interposes rather than
-//!   forwarding to wasi-libc
+//! - [`passthrough`]: the WASI functions, which forward to the host
+//! - `host`: the functions Chiwawa imports from the host
+//! - [`socket`]: the `sock_*` functions, and the socket extensions of WAMR and WasmEdge
+//! - [`threads`]: wasi-threads `thread-spawn`, which Chiwawa handles itself
 //! - [`types`]: WASI type definitions
 //! - [`error`]: WASI error codes and handling
 
 pub mod descriptors;
 pub mod error;
+mod host;
+mod host_fd;
 pub mod passthrough;
 pub mod socket;
 #[cfg(feature = "threads")]

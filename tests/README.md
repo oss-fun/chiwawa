@@ -12,6 +12,7 @@ It also checkpoints `grow_shared.wat`, which has a shared memory.
 The restored process must grow that memory to its declared maximum.
 It also checkpoints `wait_input.wat` during a read from stdin.
 The restored process must receive the input.
+With `SOCKETS=1` it also checkpoints `socket_count.wat`, which must find its sockets usable after the restore, and `wait_socket.wat`, which is checkpointed during an accept, a poll, and a receive on a socket.
 
 `component-cli/` tests the command line of a component.
 `run.sh` calls the exports of `values.wasm` with a list, a record, and a string, and compares the printed results.

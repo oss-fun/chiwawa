@@ -79,8 +79,13 @@ Thus it is not necessary to store them.
 ## WASI Support
 
 Chiwawa implements WASI Preview 1 as a passthrough.
-It sends each system call to the wasi-libc implementation of the host.
+It imports the functions of `wasi_snapshot_preview1` and sends each system call of the guest to the host.
 Thus Chiwawa is compatible with all hosts that implement WASI.
+
+A `wasm32-wasip2` build imports the same functions.
+In that build, the Preview 1 adapter changes each call into WASI Preview 2 calls of the host.
+The adapter has no sockets, and thus Chiwawa sends the socket calls to wasi-libc.
+See [sockets.md](sockets.md#wasmtime-and-the-wasm32-wasip2-build).
 
 ## References
 

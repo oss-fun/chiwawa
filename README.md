@@ -15,6 +15,9 @@ Select the build alias for a host Wasm runtime with or without the tail-call pro
 cargo build-tco           # → target/tco/wasm32-wasip1/release/chiwawa.wasm
 # Loop dispatcher
 cargo build-legacy        # → target/legacy/wasm32-wasip1/release/chiwawa.wasm
+# WASI Preview 2 host, for sockets on wasmtime (see doc/sockets.md)
+cargo build-tco-p2        # → target/tco/wasm32-wasip2/release/chiwawa.wasm
+cargo build-legacy-p2     # → target/legacy/wasm32-wasip2/release/chiwawa.wasm
 
 # Call a function of a core module
 somethingWasmRuntime target/<combo>/wasm32-wasip1/release/chiwawa.wasm test.wasm --invoke func-name --params '(i64.const 100)'
@@ -52,6 +55,8 @@ The checkpoint trigger mechanism is different for each build target:
   We recommend this target, because its performance is better.
 - `wasm32-wasip1`: The dispatcher looks for the file through WASI one time for each 1024 instructions.
   Use this target if the host runtime does not have WASI threads.
+- `wasm32-wasip2`: The dispatcher does the same check as on `wasm32-wasip1`.
+  While the guest waits for input, Chiwawa looks for the file one time for each 100 ms.
 
 ```bash
 # Build for wasm32-wasip1-threads (atomic monitor thread).
@@ -88,14 +93,19 @@ See [doc/migration.md](doc/migration.md) for the contents of a checkpoint.
 ## Sockets (experimental)
 
 Chiwawa sends the calls of the socket extensions of WAMR and WasmEdge to the host.
-A guest that uses the socket library of one of these runtimes can run on each of the two hosts.
+A guest that uses the socket library of one of these runtimes can run on each of the two hosts, and on wasmtime.
 A build-time feature selects the host.
+On wasmtime, a `wasm32-wasip2` build sends the same calls to the WASI Preview 2 sockets of the host.
 See [doc/sockets.md](doc/sockets.md).
 
 ```bash
 # One host feature at a time; works with the -threads and legacy aliases too.
 cargo build-tco --features socket-wamr
 cargo build-tco --features socket-wasmedge
+
+# wasmtime: no feature, and the network switches of the host
+cargo build-tco-p2
+wasmtime run -S inherit-network=y -S allow-ip-name-lookup=y --dir . target/tco/wasm32-wasip2/release/chiwawa.wasm guest.wasm
 ```
 
 ## Trace
