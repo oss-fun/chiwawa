@@ -13,6 +13,24 @@ For each `wasi::thread-spawn` call of the guest, Chiwawa starts one host thread 
 That host thread runs one guest thread.
 Each host thread has one interpreter instance, and all instances share one linear memory.
 
+```
+guest.wasm             Chiwawa                               wasi-libc      host runtime
+    |                     |                                      |               |
+    | wasi::thread-spawn  |                                      |               |
+    |-------------------->| Runtime::thread_spawn                |               |
+    |                     | ThreadContext::spawn                 |               |
+    |                     |   std::thread::Builder::spawn ------>| (see table) ->| makes a
+    |<---- thread id -----|                                      |               | host thread
+    |                     |                                      |               |
+    |               on the new host thread:                      |               |
+    |                     | ThreadContext::run                   |               |
+    |                     |   instantiate(): a new instance,     |               |
+    |                     |                  the same memory     |               |
+    |                     |   Runtime::new(wasi_thread_start)    |               |
+    |<--- interprets -----|   Runtime::run -> dispatcher         |               |
+    |  wasi_thread_start  |                                      |               |
+```
+
 Thus the name wasi-threads applies to the guest in the two builds.
 It applies to the host runtime only in the `wasm32-wasip1-threads` build:
 
@@ -44,6 +62,35 @@ In this build, `chiwawa.wasm` is a component.
 wasi-libc starts each `std::thread` as a cooperative thread of the Component Model.
 Thus this build does not use the wasi-threads of the host runtime.
 The guest continues to use wasi-threads, because Chiwawa handles its `wasi::thread-spawn` calls.
+
+```
++------------------------------------------------------------------------+
+| wasmtime (host runtime)                                                |
+|   It owns the cooperative threads, and it selects the thread that runs.|
+|                                                                        |
+|  +------------------------------------------------------------------+  |
+|  | chiwawa.wasm (one component)                                     |  |
+|  |                                                                  |  |
+|  |  cooperative    cooperative    cooperative      cooperative      |  |
+|  |  thread         thread         thread           thread           |  |
+|  |  +-----------+  +-----------+  +-----------+    +-------------+  |  |
+|  |  | Runtime   |  | Runtime   |  | Runtime   |    | checkpoint  |  |  |
+|  |  | _start    |  | guest     |  | guest     |    | monitor     |  |  |
+|  |  |           |  | thread 1  |  | thread 2  |    | (with --cr) |  |  |
+|  |  +-----+-----+  +-----+-----+  +-----+-----+    +-------------+  |  |
+|  |        +--------------+--------------+                           |  |
+|  |          one shared linear memory of guest.wasm                  |  |
+|  |                                                                  |  |
+|  |  wasi-libc: std::thread, Mutex, Condvar, poll, readv             |  |
+|  +-------------------------------+----------------------------------+  |
+|                                  | built-ins of the Component Model    |
+|      thread.new-indirect, thread.yield, thread.suspend,                |
+|      thread.resume-later, waitable-set.wait                            |
++------------------------------------------------------------------------+
+```
+
+wasmtime does not run the code of `guest.wasm`.
+Chiwawa interprets that code, and thus each cooperative thread runs the dispatcher of Chiwawa.
 
 ### Tools
 
@@ -91,11 +138,40 @@ Thus the two dispatchers call `yield_at_interval` (`src/execution/dispatch.rs`) 
 This function yields one time for each 65536 instructions.
 Without this yield, a guest thread that does not wait stops all other threads.
 
+```
+time -->
+
+thread 0  #########Y               ######P                    (parked)   ####
+thread 1            #########Y                         ###N
+thread 2                      ###W        (waits for input)
+monitor                           S               S
+
+#  The thread runs its dispatcher.
+Y  yield_at_interval calls std::thread::yield_now after 65536 instructions.
+W  A call that waits goes to wasi-libc (fd_read on stdin, poll_oneoff, a socket call).
+S  The monitor thread sleeps 100 ms between two checks for the trigger file.
+P  memory.atomic.wait parks the thread (atomics::wait, on a Condvar).
+N  memory.atomic.notify wakes the parked thread (atomics::notify).
+```
+
+wasmtime selects a different thread only at the points `Y`, `W`, `S`, `P`, and `N`.
+
 ### Calls that wait
 
 Chiwawa imports the `wasi_snapshot_preview1` functions, and the linker puts the Preview 1 adapter into the component.
 A call of the adapter that waits stops all threads of the component.
 A call of wasi-libc that waits stops only the thread that makes the call.
+
+```
+fd_read on stdin through the adapter:      fd_read on stdin through wasi-libc:
+
+thread 0  ###                   ###        thread 0  ###    ####    ####
+thread 1       (cannot run)                thread 1     ####    ####
+thread 2     AAAAAAAAAAAAAAAAAAA           thread 2       W  (waits)     ##
+
+A  The component waits in the host runtime.
+```
+
 Thus these calls go to wasi-libc in this build:
 
 - `fd_read` on stdin, which becomes `readv`
@@ -111,6 +187,21 @@ The adapter of this target changes each exit code that is not 0 to 1.
 
 This build uses the monitor thread, the same as the `wasm32-wasip1-threads` build.
 See [migration.md](migration.md#trigger-mechanisms).
+
+```
+monitor    S ... S  finds checkpoint.trigger
+                    | fills each handler table with checkpoint_trap
+                    | calls atomics::interrupt_waiters
+                    v
+thread 0   ####Y          T   The next instruction is checkpoint_trap.
+thread 1          ####Y   T   The thread serializes its state.
+thread 2   W (waits for input) A different thread serializes it from the registry.
+                          |
+                          +-- The last thread that stops writes checkpoint.bin.
+```
+
+The monitor thread is a cooperative thread.
+Thus it runs only when a guest thread waits or yields.
 
 ### Limits
 
