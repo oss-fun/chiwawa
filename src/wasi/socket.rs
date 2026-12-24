@@ -8,18 +8,19 @@ compile_error!("socket-wamr and socket-wasmedge select different hosts; enable o
 
 #[cfg(all(
     any(feature = "socket-wamr", feature = "socket-wasmedge"),
-    target_env = "p2"
+    any(target_env = "p2", target_env = "p3")
 ))]
 compile_error!(
-    "socket-wamr and socket-wasmedge do not work on wasm32-wasip2, because the Preview 1 adapter does not have these socket extensions. \
-     Build for wasm32-wasip1."
+    "the `socket-wamr` and `socket-wasmedge` features select WAMR or WasmEdge as the host, and wasm32-wasip2 and wasm32-wasip3 run on wasmtime, which does not supply those socket functions. \
+     Build without the feature: a guest that uses either socket library runs on these targets, and Chiwawa sends its calls to wasi-libc. \
+     Build for wasm32-wasip1 with the feature only when the host is WAMR or WasmEdge."
 );
 
 pub mod wamr;
 pub mod wasmedge;
 
 cfg_if::cfg_if! {
-    if #[cfg(target_env = "p2")] {
+    if #[cfg(any(target_env = "p2", target_env = "p3"))] {
         pub(crate) mod p2_host;
         pub(crate) use p2_host::{sock_accept, sock_recv, sock_send, sock_shutdown};
     } else {
@@ -163,7 +164,7 @@ cfg_if::cfg_if! {
         pub(crate) type Host = wamr::host::Wamr;
     } else if #[cfg(feature = "socket-wasmedge")] {
         pub(crate) type Host = wasmedge::host::WasmEdge;
-    } else if #[cfg(target_env = "p2")] {
+    } else if #[cfg(any(target_env = "p2", target_env = "p3"))] {
         pub(crate) type Host = p2_host::WasiLibc;
     } else {
         pub(crate) type Host = NoHost;

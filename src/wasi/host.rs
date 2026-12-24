@@ -1,4 +1,4 @@
-//! The `wasi_snapshot_preview1` functions that both the p1 and the p2 build import.
+//! This module holds the `wasi_snapshot_preview1` functions that each build imports, and the `proc_exit` of a p3 build, which goes to wasi-libc.
 
 use super::passthrough::WasiIovec;
 
@@ -11,6 +11,7 @@ extern "C" {
         nwritten: *mut u32,
     ) -> u16;
     pub(crate) fn fd_read(fd: u32, iovs: *const WasiIovec, iovs_len: u32, nread: *mut u32) -> u16;
+    #[cfg(not(target_env = "p3"))]
     pub(crate) fn proc_exit(exit_code: u32) -> !;
     pub(crate) fn random_get(buf: *mut u8, buf_len: u32) -> u16;
     pub(crate) fn environ_sizes_get(environ_count: *mut u32, environ_buf_size: *mut u32) -> u16;
@@ -128,4 +129,16 @@ extern "C" {
         new_path: *const u8,
         new_path_len: u32,
     ) -> u16;
+}
+
+/// Ends the process through wasi-libc, which keeps the exit code that the Preview 1 adapter of a p3 build changes to 1.
+///
+/// # Safety
+/// The function reads no pointer, and is unsafe only to match the import of the other builds.
+#[cfg(target_env = "p3")]
+pub(crate) unsafe fn proc_exit(exit_code: u32) -> ! {
+    extern "C" {
+        fn _Exit(code: i32) -> !;
+    }
+    _Exit(exit_code as i32)
 }

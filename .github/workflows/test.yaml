@@ -8,6 +8,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  WASI_SDK_BIN: /opt/wasi-sdk-35.0-x86_64-linux/bin
+  WASMTIME_P3: /opt/wasmtime-v52.0.1-x86_64-linux/wasmtime
 
 jobs:
   test:
@@ -17,7 +19,7 @@ jobs:
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@nightly
       with:
-        targets: wasm32-wasip1, wasm32-wasip1-threads, wasm32-wasip2
+        targets: wasm32-wasip1, wasm32-wasip1-threads, wasm32-wasip2, wasm32-wasip3
         components: rustfmt
 
     - name: Checkout
@@ -79,7 +81,32 @@ jobs:
 
     - name: Run the checkpoint/restore test
       run: ./tests/checkpoint/run.sh
-    
+
+    - name: Install wasi-sdk and a second wasmtime (wasm32-wasip3)
+      run: |
+        curl -L https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz | sudo tar -xz -C /opt
+        curl -L https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-x86_64-linux.tar.xz | sudo tar -xJ -C /opt
+        "$WASI_SDK_BIN/wasm32-wasip3-clang" --version
+        "$WASMTIME_P3" --version
+
+    - name: Build (wasm32-wasip3, tco + threads)
+      run: PATH="$WASI_SDK_BIN:$PATH" cargo build-tco-p3-threads --verbose
+
+    - name: Run tests (wasm32-wasip3, wasmtime + tco + threads)
+      run: PATH="$WASI_SDK_BIN:$PATH" cargo test-wasmtime-tco-p3-threads --verbose
+
+    - name: Run the wasi-threads testsuite (wasm32-wasip3)
+      run: |
+        CHIWAWA=target/tco-p3-threads/wasm32-wasip3/release/chiwawa.wasm \
+        RUNTIME="$PWD/tests/wasmtime-p3.sh" \
+        ./tests/wasi-threads/run.sh
+
+    - name: Run the checkpoint/restore test (wasm32-wasip3)
+      run: |
+        CHIWAWA=target/tco-p3-threads/wasm32-wasip3/release/chiwawa.wasm \
+        RUNTIME="$PWD/tests/wasmtime-p3.sh" \
+        SOCKETS=1 ./tests/checkpoint/run.sh
+
     - name: Check formatting
       run: cargo fmt --all --check
 

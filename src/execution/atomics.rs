@@ -61,12 +61,6 @@ pub enum WaitOutcome {
     Interrupted,
 }
 
-#[cfg(all(
-    target_arch = "wasm32",
-    target_os = "wasi",
-    target_env = "p1",
-    target_feature = "atomics"
-))]
 pub fn interrupt_waiters() {
     CHECKPOINT_PENDING.store(true, Ordering::Relaxed);
     for shard in SHARDS.iter() {

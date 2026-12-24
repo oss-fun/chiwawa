@@ -1,6 +1,6 @@
-//! Connects two sockets of one guest on wasm32-wasip2, and checks the addresses and errnos that the guest sees.
+//! Connects two sockets of one guest on wasm32-wasip2 or wasm32-wasip3, and checks the addresses and errnos that the guest sees.
 //! The guest uses the address formats of both WAMR and WasmEdge, with IPv4 and IPv6.
-#![cfg(target_env = "p2")]
+#![cfg(any(target_env = "p2", target_env = "p3"))]
 
 use chiwawa::{
     execution::module::*,

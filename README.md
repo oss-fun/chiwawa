@@ -18,6 +18,9 @@ cargo build-legacy        # → target/legacy/wasm32-wasip1/release/chiwawa.wasm
 # WASI Preview 2 host, for sockets on wasmtime (see doc/sockets.md)
 cargo build-tco-p2        # → target/tco/wasm32-wasip2/release/chiwawa.wasm
 cargo build-legacy-p2     # → target/legacy/wasm32-wasip2/release/chiwawa.wasm
+# WASI Preview 3 host, for threads on wasmtime 48 or newer (see doc/threads.md)
+cargo build-tco-p3-threads     # → target/tco-p3-threads/wasm32-wasip3/release/chiwawa.wasm
+cargo build-legacy-p3-threads  # → target/legacy-p3-threads/wasm32-wasip3/release/chiwawa.wasm
 
 # Call a function of a core module
 somethingWasmRuntime target/<combo>/wasm32-wasip1/release/chiwawa.wasm test.wasm --invoke func-name --params '(i64.const 100)'
@@ -57,6 +60,7 @@ The checkpoint trigger mechanism is different for each build target:
   Use this target if the host runtime does not have WASI threads.
 - `wasm32-wasip2`: The dispatcher does the same check as on `wasm32-wasip1`.
   While the guest waits for input, Chiwawa looks for the file one time for each 100 ms.
+- `wasm32-wasip3` with the `threads` feature: A background thread monitors the file, the same as on `wasm32-wasip1-threads`.
 
 ```bash
 # Build for wasm32-wasip1-threads (atomic monitor thread).
@@ -70,13 +74,19 @@ touch ./checkpoint.trigger # Trigger of Checkpointing
 somethingWasmRuntime target/tco-threads/wasm32-wasip1-threads/release/chiwawa.wasm test.wasm --restore checkpoint.bin
 ```
 
-## wasi-threads
+## Threads
 
-Chiwawa runs multi-threaded guests on a host runtime that supplies wasi-threads.
+Chiwawa runs a multi-threaded guest, which is a WASI Preview 1 module that uses wasi-threads.
 Each host thread has one interpreter instance, and all instances share one linear memory.
-The `wasm32-wasip1-threads` target is necessary for this function.
-Thus the `-threads` build aliases enable the `threads` feature.
+The host runtime supplies the host threads, and the build target selects their source:
+
+- `wasm32-wasip1-threads`: The host runtime supplies wasi-threads, and the threads run in parallel.
+- `wasm32-wasip3`: The host runtime supplies the cooperative threads of the Component Model, and one thread runs at a time.
+
+The `-threads` build aliases enable the `threads` feature for these targets.
 A nightly toolchain is necessary for the `-threads` aliases, and a build with stable Rust stops with an error.
+wasi-sdk and wasmtime 48 or a subsequent release are also necessary for the `wasm32-wasip3` aliases.
+See [doc/threads.md](doc/threads.md).
 
 ```bash
 # Use cargo build-legacy-threads if the host runtime lacks tail-call support.
@@ -84,6 +94,10 @@ cargo build-tco-threads
 
 # The host runtime needs its own switch too (`-S threads=y` on wasmtime).
 somethingWasmRuntime target/tco-threads/wasm32-wasip1-threads/release/chiwawa.wasm guest.wasm --threads
+
+# wasm32-wasip3: wasmtime 48 or newer, with its own switch
+cargo build-tco-p3-threads
+wasmtime run -W component-model-threading -S cli-exit-with-code=y target/tco-p3-threads/wasm32-wasip3/release/chiwawa.wasm guest.wasm --threads
 ```
 
 Without `--threads`, the guest cannot make a thread, and it runs with one thread.
@@ -95,7 +109,7 @@ See [doc/migration.md](doc/migration.md) for the contents of a checkpoint.
 Chiwawa sends the calls of the socket extensions of WAMR and WasmEdge to the host.
 A guest that uses the socket library of one of these runtimes can run on each of the two hosts, and on wasmtime.
 A build-time feature selects the host.
-On wasmtime, a `wasm32-wasip2` build sends the same calls to the WASI Preview 2 sockets of the host.
+On wasmtime, a `wasm32-wasip2` or `wasm32-wasip3` build sends the same calls to the WASI sockets of the host.
 See [doc/sockets.md](doc/sockets.md).
 
 ```bash

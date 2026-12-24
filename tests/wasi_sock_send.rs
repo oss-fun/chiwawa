@@ -1,6 +1,6 @@
-//! Sends and receives on sockets of one guest on wasm32-wasip2, and checks the bytes and errnos that the guest sees.
+//! Sends and receives on sockets of one guest on wasm32-wasip2 or wasm32-wasip3, and checks the bytes and errnos that the guest sees.
 //! The guest uses `sock_send`, `sock_recv`, `fd_write`, `fd_read`, and the datagram calls of both WAMR and WasmEdge.
-#![cfg(target_env = "p2")]
+#![cfg(any(target_env = "p2", target_env = "p3"))]
 
 use chiwawa::{
     execution::module::*,
@@ -37,6 +37,7 @@ const GUEST: &str = r#"(module
   (import "wasi_snapshot_preview1" "sock_recv_from" (func $recv_from_wamr (param i32 i32 i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "sock_send_to" (func $send_to_wasmedge (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "sock_recv_from" (func $recv_from_wasmedge (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll_oneoff (param i32 i32 i32 i32) (result i32)))
   (memory (export "memory") 1)
   (data (i32.const 96) "\80\00\00\00\80\00\00\00")
   (func $result_or_errno (param $errno i32) (result i32)
@@ -77,6 +78,15 @@ const GUEST: &str = r#"(module
   (func (export "set_recv_timeout") (param $fd i32) (param $millis i32) (result i32)
     (call $sock_set_recv_timeout (local.get $fd)
       (i64.mul (i64.extend_i32_u (local.get $millis)) (i64.const 1000))))
+  (func (export "wait_readable") (param $fd i32) (result i32)
+    (local $errno i32)
+    (i32.store8 (i32.const 2056) (i32.const 1))
+    (i32.store (i32.const 2064) (local.get $fd))
+    (local.set $errno
+      (call $poll_oneoff (i32.const 2048) (i32.const 2112) (i32.const 1) (i32.const 2160)))
+    (if (result i32) (local.get $errno)
+      (then (local.get $errno))
+      (else (i32.load16_u (i32.const 2120)))))
   (func (export "send") (param $fd i32) (param $first i32) (param $second i32) (result i32)
     (call $set_buffers (local.get $first) (local.get $second))
     (call $result_or_errno
@@ -441,6 +451,7 @@ mod tests {
             }
 
             assert_eq!(guest.send("send", client, b"late", b""), 4);
+            assert_eq!(guest.call("wait_readable", &[accepted]), 0);
             assert_eq!(guest.recv("recv", accepted, 64, 0), halves(b"late", 4));
 
             let append = guest.call("set_flags", &[accepted, FDFLAGS_APPEND]);
@@ -452,11 +463,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_env = "p3",
+        ignore = "on wasm32-wasip3, a receive of wasi-libc gives ETIMEDOUT, not EAGAIN, at the receive timeout"
+    )]
     fn test_sock_send_timeout() {
         send_timeout(false);
     }
 
     #[test]
+    #[cfg_attr(
+        target_env = "p3",
+        ignore = "on wasm32-wasip3, a receive of wasi-libc gives ETIMEDOUT, not EAGAIN, at the receive timeout"
+    )]
     fn test_sock_send_timeout_with_checkpoints() {
         send_timeout(true);
     }

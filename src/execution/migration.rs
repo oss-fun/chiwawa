@@ -18,13 +18,13 @@
 //! `poll_checkpoint` is invoked per instruction by the v2 dispatcher
 //! (`dispatch_loop` at the loop head, `dispatch_tco` via the `next_handler`
 //! shim in the `advance!` macro). The check resolves to one of two paths at
-//! compile time:
+//! compile time, which `MONITOR_THREAD` selects:
 //!
-//! - **wasm32-wasip1-threads** (`target_feature = "atomics"`): background
+//! - **wasm32-wasip1-threads** (`target_feature = "atomics"`) and **wasm32-wasip3** with `threads`: background
 //!   thread set up by `setup_checkpoint_monitor` watches the
 //!   `checkpoint.trigger` file and fills every registered handler table with
 //!   `checkpoint_trap`, so the dispatcher polls nothing at all.
-//! - **wasm32-wasip1** (no atomics): `poll_checkpoint` throttles itself with
+//! - **other builds**: `poll_checkpoint` throttles itself with
 //!   `VmState.checkpoint_poll_counter` and only issues the WASI file-existence
 //!   syscall every `CHECKPOINT_POLL_MASK + 1` (= 1024) instructions to keep
 //!   the dispatcher overhead bounded.
@@ -39,6 +39,7 @@ use crate::execution::module::ModuleInst;
 use crate::execution::runtime::Runtime;
 use crate::execution::state::{Stacks, VmState};
 use crate::execution::value::Val;
+use crate::structure::module::HandlerTable;
 use crate::wasi::descriptors::{self, Descriptor};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -48,6 +49,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::Duration;
 
 const CHECKPOINT_TRIGGER_FILE: &str = "./checkpoint.trigger";
 pub const CHECKPOINT_FILE: &str = "./checkpoint.bin";
@@ -75,14 +78,15 @@ pub fn take_trigger() -> bool {
 
 #[cfg(all(feature = "threads", target_env = "p2"))]
 compile_error!(
-    "the `threads` feature does not work on wasm32-wasip2, because a component cannot have threads. \
-     Build for wasm32-wasip1-threads with `cargo build-tco-threads` or `cargo build-legacy-threads`."
+    "the `threads` feature does not work on wasm32-wasip2, because a WASI 0.2 component cannot have threads. \
+     Build for wasm32-wasip1-threads with `cargo build-tco-threads` or `cargo build-legacy-threads`, \
+     or for wasm32-wasip3 with `cargo build-tco-p3-threads` or `cargo build-legacy-p3-threads`."
 );
 
 #[cfg(all(
     feature = "threads",
     target_arch = "wasm32",
-    not(target_env = "p2"),
+    target_env = "p1",
     not(target_feature = "atomics")
 ))]
 compile_error!(
@@ -91,109 +95,102 @@ compile_error!(
      Build with nightly on the threads target: `cargo +nightly build-tco-threads` or `cargo +nightly build-legacy-threads`."
 );
 
-cfg_if::cfg_if! {
-    if #[cfg(all(
-        target_arch = "wasm32",
-        target_os = "wasi",
-        target_env = "p1",
-        target_feature = "atomics"
-    ))] {
-        use crate::structure::module::HandlerTable;
-        use std::thread;
-        use std::time::Duration;
+/// A monitor thread looks for the checkpoint trigger while the guest threads run, on wasm32-wasip1-threads and on wasm32-wasip3 with `threads`.
+pub const MONITOR_THREAD: bool = cfg!(any(
+    all(target_env = "p1", target_feature = "atomics"),
+    all(target_env = "p3", feature = "threads")
+));
 
-        /// Safety: the tables live in the `Module`, which outlives the
-        /// monitor, and the monitor only calls `fill` on them.
-        pub struct MonitoredTables(Vec<*const HandlerTable>);
-        unsafe impl Send for MonitoredTables {}
+/// Returns true when a wait for input must stop with `EINTR` at the checkpoint trigger.
+pub fn trigger_interrupts_waits() -> bool {
+    !MONITOR_THREAD && checkpoints_enabled()
+}
 
-        impl MonitoredTables {
-            pub fn new(tables: Vec<*const HandlerTable>) -> Self {
-                MonitoredTables(tables)
-            }
+/// Safety: the tables live in the `Module`, which outlives the
+/// monitor, and the monitor only calls `fill` on them.
+pub struct MonitoredTables(Vec<*const HandlerTable>);
+unsafe impl Send for MonitoredTables {}
 
-            fn fill_all(&self, handler: crate::execution::ir::Handler) {
-                for table in &self.0 {
-                    unsafe { (**table).fill(handler) };
-                }
-            }
+impl MonitoredTables {
+    pub fn new(tables: Vec<*const HandlerTable>) -> Self {
+        MonitoredTables(tables)
+    }
+
+    fn fill_all(&self, handler: crate::execution::ir::Handler) {
+        for table in &self.0 {
+            unsafe { (**table).fill(handler) };
         }
-
-        pub fn setup_checkpoint_monitor(tables: MonitoredTables) {
-            TRACK_INPUT_WAITS.store(true, Ordering::Relaxed);
-            thread::spawn(move || loop {
-                if std::path::Path::new(CHECKPOINT_TRIGGER_FILE).exists() {
-                    tables.fill_all(crate::execution::handlers::checkpoint_trap);
-                    crate::execution::atomics::interrupt_waiters();
-                    let _ = std::fs::remove_file(CHECKPOINT_TRIGGER_FILE);
-                    checkpoint_input_waiters(Path::new(CHECKPOINT_FILE));
-                    return;
-                }
-                thread::sleep(Duration::from_millis(100));
-            });
-        }
-
-        /// The monitor writes the checkpoint when every live thread is an input waiter.
-        fn checkpoint_input_waiters(output_path: &Path) {
-            let mut rendezvous = lock_rendezvous();
-            rendezvous.pending = true;
-            loop {
-                if rendezvous.written {
-                    return;
-                }
-                if rendezvous.all_arrived() {
-                    if let Some(waiter) = rendezvous.input_waiters.first() {
-                        let runtime = unsafe { waiter.runtime() };
-                        let _ = rendezvous.write(
-                            &runtime.module_inst().mem_addrs,
-                            runtime.next_tid(),
-                            output_path,
-                        );
-                        drop(rendezvous);
-                        ARRIVED.notify_all();
-                        return;
-                    }
-                }
-                rendezvous = ARRIVED
-                    .wait(rendezvous)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-            }
-        }
-
-        #[inline(always)]
-        pub fn poll_checkpoint(_state: &mut VmState) -> bool {
-            false
-        }
-    } else {
-        /// Counter-throttled file poll: actual syscall only once every
-        /// `CHECKPOINT_POLL_MASK + 1` instructions.
-        #[inline(always)]
-        pub fn poll_checkpoint(state: &mut VmState) -> bool {
-            if !state.enable_checkpoint {
-                return false;
-            }
-            do_poll_checkpoint(state)
-        }
-
-        #[inline(never)]
-        fn do_poll_checkpoint(state: &mut VmState) -> bool {
-            state.checkpoint_poll_counter = state.checkpoint_poll_counter.wrapping_add(1);
-            if state.checkpoint_poll_counter & CHECKPOINT_POLL_MASK != 0 {
-                return false;
-            }
-            if let Some(ref wasi) = state.module().wasi_impl {
-                if wasi.check_file_exists(CHECKPOINT_TRIGGER_FILE) {
-                    let _ = std::fs::remove_file(CHECKPOINT_TRIGGER_FILE);
-                    return true;
-                }
-            }
-            false
-        }
-
-        /// Throttle interval for non-atomics file polling (= every 1024 instructions).
-        const CHECKPOINT_POLL_MASK: u32 = 0x3FF;
     }
 }
+
+pub fn setup_checkpoint_monitor(tables: MonitoredTables) {
+    TRACK_INPUT_WAITS.store(true, Ordering::Relaxed);
+    thread::spawn(move || loop {
+        if std::path::Path::new(CHECKPOINT_TRIGGER_FILE).exists() {
+            tables.fill_all(crate::execution::handlers::checkpoint_trap);
+            crate::execution::atomics::interrupt_waiters();
+            let _ = std::fs::remove_file(CHECKPOINT_TRIGGER_FILE);
+            checkpoint_input_waiters(Path::new(CHECKPOINT_FILE));
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    });
+}
+
+/// The monitor writes the checkpoint when every live thread is an input waiter.
+fn checkpoint_input_waiters(output_path: &Path) {
+    let mut rendezvous = lock_rendezvous();
+    rendezvous.pending = true;
+    loop {
+        if rendezvous.written {
+            return;
+        }
+        if rendezvous.all_arrived() {
+            if let Some(waiter) = rendezvous.input_waiters.first() {
+                let runtime = unsafe { waiter.runtime() };
+                let _ = rendezvous.write(
+                    &runtime.module_inst().mem_addrs,
+                    runtime.next_tid(),
+                    output_path,
+                );
+                drop(rendezvous);
+                ARRIVED.notify_all();
+                return;
+            }
+        }
+        rendezvous = ARRIVED
+            .wait(rendezvous)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+}
+
+/// Counter-throttled file poll: actual syscall only once every
+/// `CHECKPOINT_POLL_MASK + 1` instructions, on a build without a monitor thread.
+#[inline(always)]
+pub fn poll_checkpoint(state: &mut VmState) -> bool {
+    if MONITOR_THREAD || !state.enable_checkpoint {
+        return false;
+    }
+    do_poll_checkpoint(state)
+}
+
+#[inline(never)]
+fn do_poll_checkpoint(state: &mut VmState) -> bool {
+    state.checkpoint_poll_counter = state.checkpoint_poll_counter.wrapping_add(1);
+    if state.checkpoint_poll_counter & CHECKPOINT_POLL_MASK != 0 {
+        return false;
+    }
+    if let Some(ref wasi) = state.module().wasi_impl {
+        if wasi.check_file_exists(CHECKPOINT_TRIGGER_FILE) {
+            let _ = std::fs::remove_file(CHECKPOINT_TRIGGER_FILE);
+            return true;
+        }
+    }
+    false
+}
+
+/// Throttle interval for non-atomics file polling (= every 1024 instructions).
+const CHECKPOINT_POLL_MASK: u32 = 0x3FF;
 
 /// Only the linear memory is shared; registers, frames and globals live in
 /// `threads`, one entry each.

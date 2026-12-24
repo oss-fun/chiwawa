@@ -1,6 +1,6 @@
-//! Opens files and sockets in turn on wasm32-wasip2, and checks that each fd reaches what it was opened for.
+//! Opens files and sockets in turn on wasm32-wasip2 or wasm32-wasip3, and checks that each fd reaches what it was opened for.
 //! Sockets come from both the WAMR and the WasmEdge `sock_open`.
-#![cfg(target_env = "p2")]
+#![cfg(any(target_env = "p2", target_env = "p3"))]
 
 use chiwawa::{
     execution::module::*,

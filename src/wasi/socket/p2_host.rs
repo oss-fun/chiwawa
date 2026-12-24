@@ -1,4 +1,4 @@
-//! The socket functions of a p2 build, where wasi-libc opens the sockets and the Preview 1 adapter opens the files.
+//! The socket functions of a p2 or p3 build, where wasi-libc opens the sockets and the Preview 1 adapter opens the files.
 //!
 //! wasi-libc and the adapter number their fds separately, so a wasi-libc fd gets a host number above every adapter fd.
 
@@ -13,6 +13,9 @@ use std::time::Instant;
 
 /// The host number of wasi-libc fd 0, which is above the highest fd that the adapter gives.
 const SOCKET_FDS: i32 = 1 << 16;
+
+/// With the `threads` feature, each wait for input goes to wasi-libc, because an adapter call that waits stops all threads of the component.
+const WAITS_IN_LIBC: bool = cfg!(feature = "threads");
 
 const AF_UNSPEC: i32 = 0;
 const AF_INET: i32 = 1;
@@ -110,6 +113,7 @@ extern "C" {
     ) -> isize;
     fn shutdown(fd: i32, how: i32) -> i32;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    fn readv(fd: i32, iovs: *const WasiIovec, count: i32) -> isize;
 }
 
 /// The `sockaddr_in` or `sockaddr_in6` of wasi-libc, which `family` tells apart.
@@ -262,12 +266,12 @@ fn no_flags(flags: u32) -> WasiResult<()> {
     }
 }
 
-/// `poll` of wasi-libc, which with checkpoints enabled waits in slices and stops with `EINTR` at the checkpoint trigger.
+/// `poll` of wasi-libc, which waits in slices and stops with `EINTR` at the checkpoint trigger when `migration::trigger_interrupts_waits` is true.
 fn poll_fds(fds: &mut [PollFd], timeout_millis: Option<u64>) -> WasiResult<i32> {
     let poll_for = |fds: &mut [PollFd], millis: i32| {
         check(unsafe { poll(fds.as_mut_ptr(), fds.len() as u32, millis) })
     };
-    if !migration::checkpoints_enabled() {
+    if !migration::trigger_interrupts_waits() {
         let millis = timeout_millis.map_or(-1, |millis| millis.min(i32::MAX as u64) as i32);
         return poll_for(fds, millis);
     }
@@ -288,7 +292,7 @@ fn poll_fds(fds: &mut [PollFd], timeout_millis: Option<u64>) -> WasiResult<i32> 
 
 /// Waits in slices until a blocking fd of wasi-libc is readable, and gives `EAGAIN` when the timeout comes first.
 fn wait_readable(libc_fd: i32, timeout_millis: fn(i32) -> Option<u64>) -> WasiResult<()> {
-    if !migration::checkpoints_enabled() {
+    if !migration::trigger_interrupts_waits() {
         return Ok(());
     }
     let flags = unsafe { fcntl(libc_fd, F_GETFL) };
@@ -659,6 +663,10 @@ pub(crate) unsafe fn fd_read(
             if let Err(e) = wait_readable(fd as i32, |_| None) {
                 return e.to_errno() as u16;
             }
+            if WAITS_IN_LIBC {
+                let read = check(readv(fd as i32, iovs, iovs_len as i32) as i32);
+                return errno(read.map(|count| nread.write_unaligned(count as u32)));
+            }
         }
         return host::fd_read(fd, iovs, iovs_len, nread);
     }
@@ -754,7 +762,7 @@ unsafe fn wait_for_fd(fd: u32, events: i16, fds: &mut Vec<PollFd>) -> Wait {
     }
 }
 
-/// A call with no socket goes to the adapter, and a call with a socket or with checkpoints enabled becomes a `poll` of wasi-libc.
+/// A call with a socket, with `WAITS_IN_LIBC`, or with `migration::trigger_interrupts_waits` becomes a `poll` of wasi-libc, and each other call goes to the adapter.
 ///
 /// # Safety
 /// `in_ptr` must point to `nsubscriptions` subscriptions, `out_ptr` must be valid for a write of as many events, and `nevents` for a write at any alignment.
@@ -773,7 +781,8 @@ pub(crate) unsafe fn poll_oneoff(
             && libc_number(fd(subscription) as i32).is_some()
     };
     let for_libc = nsubscriptions != 0
-        && (migration::checkpoints_enabled()
+        && (WAITS_IN_LIBC
+            || migration::trigger_interrupts_waits()
             || subscriptions
                 .chunks_exact(SUBSCRIPTION_SIZE)
                 .any(names_socket));

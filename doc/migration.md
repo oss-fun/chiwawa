@@ -106,12 +106,15 @@ WebAssembly has no signals.
 Thus, to start a checkpoint, you make a trigger file (`checkpoint.trigger`).
 The build target sets how Chiwawa finds that file.
 
-### Thread-based (wasm32-wasip1-threads)
+### Thread-based (wasm32-wasip1-threads, and wasm32-wasip3 with threads)
 
 A background thread polls for the trigger file.
 When that thread finds the file, it fills the handler table of each function with `checkpoint_trap` and wakes the parked threads.
 The dispatcher does not poll.
 Thus the checkpoint function adds no work to each instruction.
+
+On `wasm32-wasip3`, the background thread is a cooperative thread.
+It runs only when a guest thread waits or yields (see [threads.md](threads.md#how-a-cooperative-thread-gives-control)).
 
 ### Polling-based (wasm32-wasip1)
 
@@ -124,7 +127,7 @@ The time before the checkpoint starts is a maximum of 1024 instructions.
 
 ### Polling-based (wasm32-wasip2)
 
-A component has no threads.
+A WASI Preview 2 component has no threads.
 Thus this build uses the trigger check of the dispatcher, the same as the `wasm32-wasip1` build.
 It also finds the trigger while the guest waits for input.
 
@@ -289,7 +292,7 @@ Before the first restore, this is true for all numbers.
 
 The socket record uses the shared representation.
 Thus a checkpoint from one socket host restores on a different socket host.
-The socket hosts are WAMR, WasmEdge, and wasmtime with the `wasm32-wasip2` build.
+The socket hosts are WAMR, WasmEdge, and wasmtime with the `wasm32-wasip2` or `wasm32-wasip3` build.
 
 ## Runtime Neutrality
 

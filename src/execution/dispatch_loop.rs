@@ -7,6 +7,7 @@
 #![cfg(not(feature = "tco"))]
 
 use crate::error::RuntimeError;
+use crate::execution::dispatch;
 use crate::execution::ir::Outcome;
 use crate::execution::migration;
 use crate::execution::state::VmState;
@@ -22,6 +23,7 @@ pub fn execute_instructions(state: &mut VmState) -> Outcome {
 
 fn run<const CHECKPOINT: bool>(state: &mut VmState) -> Outcome {
     loop {
+        dispatch::yield_at_interval();
         // Per-instruction checkpoint poll (atomic flag or throttled file syscall).
         if CHECKPOINT && migration::poll_checkpoint(state) {
             state.trap = Some(RuntimeError::CheckpointRequested);

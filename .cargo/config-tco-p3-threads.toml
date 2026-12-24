@@ -1,0 +1,11 @@
+[target.wasm32-wasip3]
+linker = "wasm32-wasip3-clang"
+
+[build]
+target-dir = "target/tco-p3-threads"
+rustflags = [
+  "-C", "target-feature=+multivalue,+tail-call",
+  "-C", "link-arg=-s",
+  "-C", "link-self-contained=n",
+  "-C", "link-arg=-Wl,--export=cabi_realloc",
+]
