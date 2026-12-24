@@ -87,6 +87,10 @@ In that build, the Preview 1 adapter changes each call into WASI Preview 2 calls
 The adapter has no sockets, and thus Chiwawa sends the socket calls to wasi-libc.
 See [sockets.md](sockets.md#wasmtime-and-the-wasm32-wasip2-build).
 
+A `wasm32-wasip3` build uses the adapter with the same procedure, but it sends `proc_exit` to wasi-libc.
+With the `threads` feature, it also sends each call that waits for input to wasi-libc.
+See [threads.md](threads.md#calls-that-wait).
+
 ## References
 
 - [WebAssembly Core Specification](https://webassembly.github.io/spec/core/)

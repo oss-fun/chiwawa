@@ -15,7 +15,7 @@ Chiwawa then encodes the call for the host.
 Thus the guest ABI and the host ABI can be different.
 
 A `wasm32-wasip1` build without a feature returns `ENOTSUP` for each extension call.
-A `wasm32-wasip2` build has no feature, and its host is wasmtime.
+A `wasm32-wasip2` or `wasm32-wasip3` build has no feature, and its host is wasmtime.
 See [wasmtime and the `wasm32-wasip2` build](#wasmtime-and-the-wasm32-wasip2-build).
 
 A `wasm32-wasip1` build sends the standard `sock_accept`, `sock_recv`, `sock_send`, and `sock_shutdown` calls to the host without change.
@@ -41,7 +41,8 @@ A `wasm32-wasip1` build sends the standard `sock_accept`, `sock_recv`, `sock_sen
 
 wasmtime has no socket extension in `wasi_snapshot_preview1`.
 It supplies sockets only through WASI Preview 2.
-Thus a build for the `wasm32-wasip2` target is necessary for sockets on wasmtime.
+Thus a build for the `wasm32-wasip2` or `wasm32-wasip3` target is necessary for sockets on wasmtime.
+This section tells about the `wasm32-wasip2` build, and the `wasm32-wasip3` build sends the socket calls with the same procedure.
 The guest stays a Preview 1 module that uses the socket library of WAMR or WasmEdge.
 
 ```bash
@@ -101,8 +102,21 @@ A `poll_oneoff` call without a socket goes to the adapter.
   Thus `poll_oneoff` with a socket increases a timeout to the next full millisecond.
   For a read subscription, the result gives 1 as the number of available bytes.
 - The `socket-wamr` and `socket-wasmedge` features do not compile for this target.
-- A component has no threads.
-  Thus this build cannot run with `--threads`.
+- A WASI Preview 2 component has no threads.
+  Thus the `wasm32-wasip2` build cannot run with `--threads`.
+
+### Differences on wasm32-wasip3
+
+The `wasm32-wasip3` build with the `threads` feature sends more calls to wasi-libc (see [threads.md](threads.md#calls-that-wait)).
+Each `poll_oneoff` call with a subscription becomes `poll`, and `fd_read` on stdin becomes `readv`.
+
+With wasi-sdk 35 and wasmtime 52, the sockets of wasi-libc have these differences from the `wasm32-wasip2` build:
+
+- `poll` reports `POLLIN` for an accepted stream socket before the peer sends data.
+- A receive call returns `ETIMEDOUT`, not `EAGAIN`, when the receive timeout (SO_RCVTIMEO) ends.
+
+The tests for these two cases compare each result with the result of the `wasm32-wasip2` build.
+Thus they have the `ignore` attribute on `wasm32-wasip3`, and `cargo test` does not run them.
 
 ## Checkpoint and restore
 

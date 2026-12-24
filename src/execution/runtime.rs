@@ -26,7 +26,6 @@ use std::path::Path;
 use std::rc::Rc;
 #[cfg(feature = "threads")]
 use std::sync::Arc;
-#[cfg(all(target_os = "wasi", target_env = "p1", target_feature = "atomics"))]
 use std::sync::Once;
 
 /// Optional runtime settings.
@@ -250,14 +249,7 @@ impl Runtime {
 
     /// Executes the runtime and returns the result values.
     pub fn run(&mut self) -> Result<Vec<Val>, RuntimeError> {
-        // Setup checkpoint monitor thread (only for wasm32-wasip1-threads)
-        #[cfg(all(
-            target_arch = "wasm32",
-            target_os = "wasi",
-            target_env = "p1",
-            target_feature = "atomics"
-        ))]
-        {
+        if migration::MONITOR_THREAD {
             if self.enable_checkpoint {
                 static INIT: Once = Once::new();
                 INIT.call_once(|| {
@@ -351,7 +343,11 @@ impl Runtime {
                                 Ok(_) => false,
                                 Err(e) => matches!(e, WasiError::Intr),
                             };
-                            if waits_for_input && interrupted && migration::take_trigger() {
+                            if waits_for_input
+                                && interrupted
+                                && migration::trigger_interrupts_waits()
+                                && migration::take_trigger()
+                            {
                                 return Err(self.take_checkpoint());
                             }
                             match wasi_result {

@@ -423,6 +423,7 @@ pub fn checkpoint_trap(state: &mut VmState) -> Outcome {
 #[cfg(feature = "tco")]
 #[inline(always)]
 pub unsafe fn next_handler(state: &mut VmState) -> Handler {
+    crate::execution::dispatch::yield_at_interval();
     if crate::execution::migration::poll_checkpoint(state) {
         checkpoint_trap
     } else {

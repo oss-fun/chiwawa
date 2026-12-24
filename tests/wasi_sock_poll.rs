@@ -1,5 +1,5 @@
-//! Polls sockets with `poll_oneoff` on wasm32-wasip2, alone and together with a timeout and with other fds.
-#![cfg(target_env = "p2")]
+//! Polls sockets with `poll_oneoff` on wasm32-wasip2 or wasm32-wasip3, alone and together with a timeout and with other fds.
+#![cfg(any(target_env = "p2", target_env = "p3"))]
 
 use chiwawa::{
     execution::module::*,
@@ -289,11 +289,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_env = "p3",
+        ignore = "`poll` of wasi-libc on wasm32-wasip3 reports an accepted socket as readable before data arrives"
+    )]
     fn test_sock_poll_stream() {
         poll_stream(false);
     }
 
     #[test]
+    #[cfg_attr(
+        target_env = "p3",
+        ignore = "`poll` of wasi-libc on wasm32-wasip3 reports an accepted socket as readable before data arrives"
+    )]
     fn test_sock_poll_stream_with_checkpoints() {
         poll_stream(true);
     }

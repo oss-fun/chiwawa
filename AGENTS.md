@@ -17,6 +17,7 @@ Read the relevant document before changing a subsystem. Do not copy its contents
 - `doc/interpreter.md`, `doc/tco.md`, `doc/registers.md`, `doc/folding.md`: the threaded-code interpreter and the two dispatchers.
 - `doc/migration.md`: checkpoint/restore and what a checkpoint captures.
 - `doc/component.md`, `doc/sockets.md`: Component Model, socket extensions, and the `wasm32-wasip2` build.
+- `doc/threads.md`: the two thread builds, and the tools and the wasmtime release that the `wasm32-wasip3` build needs.
 - `tests/README.md`: test sources.
 
 If code and a document disagree, the code is right. Fix the document in the same change.
@@ -40,11 +41,18 @@ cargo test-wasmtime-legacy-p2
 ./tests/wasi-threads/fetch.sh
 cargo build-tco-threads && ./tests/wasi-threads/run.sh
 ./tests/checkpoint/run.sh               # checkpoint mid-run, restore, compare output
+cargo build-tco-p3-threads              # wasm32-wasip3; the four p3 steps need the tools in doc/threads.md
+cargo test-wasmtime-tco-p3-threads
+CHIWAWA=target/tco-p3-threads/wasm32-wasip3/release/chiwawa.wasm RUNTIME="$PWD/tests/wasmtime-p3.sh" ./tests/wasi-threads/run.sh
+CHIWAWA=target/tco-p3-threads/wasm32-wasip3/release/chiwawa.wasm RUNTIME="$PWD/tests/wasmtime-p3.sh" SOCKETS=1 ./tests/checkpoint/run.sh
 cargo fmt --all --check
 ```
 
+The wasm32-wasip3 steps run on a newer wasmtime than the other steps, which `WASMTIME_P3` names (see `doc/threads.md`).
+
 On wasm32-wasip1, CI covers only the tco + threads + wasmtime combination.
 On wasm32-wasip2, CI covers tco and legacy on wasmtime.
+On wasm32-wasip3, CI covers only the tco + threads combination.
 Run the following yourself when a change can affect them, because CI will not catch a break there:
 
 ```bash
@@ -54,6 +62,7 @@ cargo build-legacy --features trace
 cargo build-tco --features call_graph
 cargo build-tco --features socket-wamr
 cargo build-tco --features socket-wasmedge
+cargo build-legacy-p3-threads           # loop dispatcher on wasm32-wasip3, then the two scripts with its chiwawa.wasm
 ```
 
 CI also does not run the checkpoint script on wasm32-wasip2; see the checkpoint/restore check below.
@@ -99,6 +108,7 @@ These are not obvious from file names. Keep them when editing.
 - **`Shared<T>`** (`src/shared.rs`) is `Arc` with the `threads` feature and `Rc` without it. Code must compile both ways.
 - **WASI is passthrough only.** WASI functions delegate to the functions of the host, which `src/wasi/host.rs` imports. There is no in-runtime WASI implementation. Do not add one.
   On wasm32-wasip2 the Preview 1 adapter has no socket functions, so `src/wasi/socket/p2_host.rs` converts each socket call, and a `poll_oneoff` that names a socket, into a call of wasi-libc; it keeps no socket state of its own.
+  On wasm32-wasip3 a blocking call of the adapter stops every cooperative thread, so with `threads` a read of stdin and each `poll_oneoff` also go to wasi-libc, and `proc_exit` goes to `_Exit` of wasi-libc.
 - **WASI failures are errno, never traps.** A WASI function returns `WasiResult`; `src/execution/runtime.rs` converts an `Err` into the guest's errno in one place. Do not convert or trap anywhere else.
 - **Socket extensions.** Each lives in `src/wasi/socket/<host>/`: `layout.rs` (numbers and structs), `guest.rs` (calls from a guest built against that extension), `host.rs` (calls into that host, compiled only under its feature).
   `p1_host.rs` and `p2_host.rs` hold the standard `sock_*` calls for each target, and `p2_host.rs` is also the host of the extensions on wasm32-wasip2.

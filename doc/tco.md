@@ -34,6 +34,8 @@ The cargo aliases set the correct target features and the build directory:
 
 Each mode has a `-threads` variant (`build-legacy-threads`, `build-tco-threads`).
 These variants also enable `+atomics` for the `wasm32-wasip1-threads` target.
+Each mode also has a `-p3-threads` variant (`build-legacy-p3-threads`, `build-tco-p3-threads`) for the `wasm32-wasip3` target.
+These variants do not enable `+atomics` (see [threads.md](threads.md)).
 
 Each of the two dispatcher modules has a `cfg` condition.
 Thus the build uses only one of them:

@@ -1,6 +1,6 @@
-//! Sets and reads socket options and resolves names on wasm32-wasip2, with the calls of both WAMR and WasmEdge.
+//! Sets and reads socket options and resolves names on wasm32-wasip2 or wasm32-wasip3, with the calls of both WAMR and WasmEdge.
 //! An option that wasi-libc does not have gives ENOPROTOOPT (50).
-#![cfg(target_env = "p2")]
+#![cfg(any(target_env = "p2", target_env = "p3"))]
 
 use chiwawa::{
     execution::module::*,
